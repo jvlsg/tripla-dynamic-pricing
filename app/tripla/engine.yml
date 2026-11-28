@@ -1,0 +1,206 @@
+info:
+  name: engine
+  type: http
+  seq: 1
+
+http:
+  method: POST
+  url: http://localhost:8080/pricing
+  headers:
+    - name: token
+      value: 04aa6f42aa03f220c2ae9a276cd68c62
+  body:
+    type: json
+    data: |-
+      {
+        "attributes": [
+          {
+            "period": "Summer",
+            "hotel": "FloatingPointResort",
+            "room": "SingletonRoom"
+          },
+          {
+            "period": "Autumn",
+            "hotel": "FloatingPointResort",
+            "room": "SingletonRoom"
+          },
+          {
+            "period": "Winter",
+            "hotel": "FloatingPointResort",
+            "room": "SingletonRoom"
+          },
+          {
+            "period": "Spring",
+            "hotel": "FloatingPointResort",
+            "room": "SingletonRoom"
+          },
+          {
+            "period": "Summer",
+            "hotel": "FloatingPointResort",
+            "room": "BooleanTwin"
+          },
+          {
+            "period": "Autumn",
+            "hotel": "FloatingPointResort",
+            "room": "BooleanTwin"
+          },
+          {
+            "period": "Winter",
+            "hotel": "FloatingPointResort",
+            "room": "BooleanTwin"
+          },
+          {
+            "period": "Spring",
+            "hotel": "FloatingPointResort",
+            "room": "BooleanTwin"
+          },
+          {
+            "period": "Summer",
+            "hotel": "FloatingPointResort",
+            "room": "RestfulKing"
+          },
+          {
+            "period": "Autumn",
+            "hotel": "FloatingPointResort",
+            "room": "RestfulKing"
+          },
+          {
+            "period": "Winter",
+            "hotel": "FloatingPointResort",
+            "room": "RestfulKing"
+          },
+          {
+            "period": "Spring",
+            "hotel": "FloatingPointResort",
+            "room": "RestfulKing"
+          },
+          {
+            "period": "Summer",
+            "hotel": "GitawayHotel",
+            "room": "SingletonRoom"
+          },
+          {
+            "period": "Autumn",
+            "hotel": "GitawayHotel",
+            "room": "SingletonRoom"
+          },
+          {
+            "period": "Winter",
+            "hotel": "GitawayHotel",
+            "room": "SingletonRoom"
+          },
+          {
+            "period": "Spring",
+            "hotel": "GitawayHotel",
+            "room": "SingletonRoom"
+          },
+          {
+            "period": "Summer",
+            "hotel": "GitawayHotel",
+            "room": "BooleanTwin"
+          },
+          {
+            "period": "Autumn",
+            "hotel": "GitawayHotel",
+            "room": "BooleanTwin"
+          },
+          {
+            "period": "Winter",
+            "hotel": "GitawayHotel",
+            "room": "BooleanTwin"
+          },
+          {
+            "period": "Spring",
+            "hotel": "GitawayHotel",
+            "room": "BooleanTwin"
+          },
+          {
+            "period": "Summer",
+            "hotel": "GitawayHotel",
+            "room": "RestfulKing"
+          },
+          {
+            "period": "Autumn",
+            "hotel": "GitawayHotel",
+            "room": "RestfulKing"
+          },
+          {
+            "period": "Winter",
+            "hotel": "GitawayHotel",
+            "room": "RestfulKing"
+          },
+          {
+            "period": "Spring",
+            "hotel": "GitawayHotel",
+            "room": "RestfulKing"
+          },
+          {
+            "period": "Summer",
+            "hotel": "RecursionRetreat",
+            "room": "SingletonRoom"
+          },
+          {
+            "period": "Autumn",
+            "hotel": "RecursionRetreat",
+            "room": "SingletonRoom"
+          },
+          {
+            "period": "Winter",
+            "hotel": "RecursionRetreat",
+            "room": "SingletonRoom"
+          },
+          {
+            "period": "Spring",
+            "hotel": "RecursionRetreat",
+            "room": "SingletonRoom"
+          },
+          {
+            "period": "Summer",
+            "hotel": "RecursionRetreat",
+            "room": "BooleanTwin"
+          },
+          {
+            "period": "Autumn",
+            "hotel": "RecursionRetreat",
+            "room": "BooleanTwin"
+          },
+          {
+            "period": "Winter",
+            "hotel": "RecursionRetreat",
+            "room": "BooleanTwin"
+          },
+          {
+            "period": "Spring",
+            "hotel": "RecursionRetreat",
+            "room": "BooleanTwin"
+          },
+          {
+            "period": "Summer",
+            "hotel": "RecursionRetreat",
+            "room": "RestfulKing"
+          },
+          {
+            "period": "Autumn",
+            "hotel": "RecursionRetreat",
+            "room": "RestfulKing"
+          },
+          {
+            "period": "Winter",
+            "hotel": "RecursionRetreat",
+            "room": "RestfulKing"
+          },
+          {
+            "period": "Spring",
+            "hotel": "RecursionRetreat",
+            "room": "RestfulKing"
+          }
+        ]
+      }
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: true
