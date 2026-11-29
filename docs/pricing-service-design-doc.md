@@ -97,18 +97,21 @@ How the Service decides when to call the Engine. Storage, the 5-minute validity 
 
 A Combination served continuously has to be refreshed at least every 5 minutes, which is 288 refreshes per day. Refreshing a minute early, so one retry still lands before expiry = 360 per day. 
 
-As the limiting factor is the Engine rate limit, not user requests, we ignore it for this table.
+As the limiting factor is the Engine rate limit, not user requests, we ignore it for the budgeting.
 
-| Sweep | Batch cap | Cadence | Engine requests / day | Against the 1,000 cap |
-| --- | --- | --- | --- | --- |
-| 36 (full catalog today) | 36 | 5 min | 288 | Fits, with room for retries |
-| 36 | 36 | 4 min | 360 | Fits, with room for retries |
-| 108 | 36 | 5 min | 864 | Fits, thin retry reserve |
-| 200 | 36 | 5 min | 1,728 | Over |
-| 3,600 (100×), full sweep | 36 | 5 min | 28,800 | Over |
-| 3,600, full sweep | 100 (unconfirmed) | 5 min | 10,368 | Over |
+**Golden ratio**
 
-The batch cap of 36 is the largest request confirmed so far, not a documented maximum. If one POST can carry the whole 100× catalog, a full sweep stays cheap and Option A still holds. If the cap stays 36, a full sweep at 100× is 100 POSTs, and the budget affords about 10 such sweeps a day (once every 2.4 hours). That cannot keep 3,600 Combinations inside a 5-minute window.
+Requests per day are `ceil(# Combinations / Batch limit) × (1,440 / cadence minutes)`, and `ceil(# Combinations / Batch Limit)` is the POSTs per sweep that has to stay under that ceiling. 
+
+WIthin the 5 minute window, the the budget allows `1,000 / 288 ≈ 3.47` POSTs per sweep of all Combinations. Three POSTs fit, at 864 requests/day with 136 spare.  The same ratio at the 4-minute cadence is `1,000 / 360 ≈ 2.78`, so two POSTs. 
+
+The first three number columns use the largest confirmed limit (36). The last two are the smallest batch that brings the sweep back under the ceiling: `ceil(sweep / 3)` for the 5-minute budget, `ceil(sweep / 2)` for the 4-minute budget. Both land on a full use of the allowed POSTs, 864 and 720 requests/day.
+
+| Sweep        | POSTs @, batch lim = 36 | RPD @ 5 min, batch lim = 36 | RPD @ 4 min, batch lim = 36 | Min batch size @ 5 min | Min batch size @ 4 min |
+| ------------ | ----------------------- | --------------------------- | --------------------------- | ---------------------- | ---------------------- |
+| 36 (today)   | 1                       | 288                         | 360                         | 12                     | 18                     |
+| 360 (10×)    | 10                      | 2,880                       | 3,600                       | 120                    | 180                    |
+| 3,600 (100×) | 100                     | 28,800                      | 36,000                      | 1,200                  | 1,800                  |
 
 Per-Combination calls, with no batching are **prohibitively** expensive at 288 requests per day for each Combination.
 
@@ -116,17 +119,11 @@ History volume tracks the same set. A 5-minute series is 288 rows per Combinatio
 
 ### Shared baseline
 
-Today's catalog is 36 Combinations The 100× catalog is 3,600.
-
 Every option below does the following.
 
 - Persist each successful Engine Calculation (combination, rate, observed_at). The current rate is the latest Calculation still inside 5 minutes. Older Calculations stay as history.
-- A rate older than 5 minutes is never returned as the current rate. Whether the body then carries a descriptive error, or the last rate clearly marked as expired, is an open question.
-- Spend a single token, capped at 1,000 Engine HTTP requests per day. Working assumption, still open: one POST counts as one request however many Combinations are in `attributes`. A call that times out counts as spent, because the Engine may already have counted it.
-- Read the catalog and the token from configuration. The client does not embed hotel names or the token.
 - Serve reads from any number of web processes. A call to the Engine takes a lock those processes share, so two instances cannot pay twice for the same refresh.
-- On repeated Engine failures, a breaker stops further calls until a cooldown passes. A down Engine must not be able to consume the day's budget.
-- Return a descriptive error when there is no current rate. The user-facing body is that error, with enough detail to tell a timeout apart from a rejected combination.
+- On repeated Engine failures, a **Circuit breaker** stops further calls until a cooldown passes. A down Engine must not be able to consume the day's budget.
 
 One policy is still open and changes the refresher's deadline. Either the rate we publish is held for the rest of its 5-minute window (a newer Calculation is stored, and becomes the served rate only when that window ends), or the newest Calculation inside the window replaces it immediately. A held window means the next Calculation has to be ready before the current one expires. The fetch options work with either answer.
 
@@ -144,52 +141,46 @@ The DB stores the full rate history for every Combination, including ones no one
 
 Fits the 1k cap while one sweep is a handful of POSTs. Today the sweep is one POST: 288/day, or ~360 on the 4 minute cadence. See the budget table.
 
-| Pros    | Cons    |
-| --- | --- |
-| + Fault tolerant. We can Run the job with some leeway before the 5 minute window expires. Any transient failures from the Engine can be retried immediately afterwards   |  - As the number of rooms grows, the Engine could become saturated as we recalculate rates for all hotels, causing increased costs  |
-| + Takes full advantage of the Batch capability of the `rate-api`    |  - Somewhat naively assumes all rooms and hotels have equal relevancy.   |
-| + Users never wait on the Engine. A traffic spike does not spend the token.    |  - One stuck job stales the whole catalog at once. Nothing fetches a Combination the job hasn't reached.   |
-| + We get history for every Combination, even ones no user looked up.    |  - We pay for, and store, Combinations nobody queries. Retention has to cover the full series.   |
-| + One job owns the budget.    |  - At 100× and a page size of 36 this is ~29× over the 1k cap. Ceiling, unless the batch size or the daily cap grows.   |
+| Pros                                                                                                                                                                   | Cons                                                                                                                                                           |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| + Fault tolerant. We can Run the job with some leeway before the 5 minute window expires. Any transient failures from the Engine can be retried immediately afterwards | - Fragile to increases in Combinations, as it proportionally puts pressure on the Engine. If Combinations > ~100 , the current batch size will no longer work. |
+| + Takes full advantage of the Batch capability of the `rate-api`                                                                                                       | - Somewhat naively assumes all Combinations have equal relevancy. We pay for compute and sorage of Combinations nobody queries.                                |
+| + Users never wait on the Engine. A traffic spike does not spend the token.                                                                                            | - One stuck job stales the whole catalog at once. Nothing fetches a Combination the job hasn't reached.                                                        |
+| + We get the full price history for every Combination, even ones no user looked up. Potentially interesting for analytics                                              |                                                                                                                                                                |
+| + A single workload - the job - owns the request budget.                                                                                                               |                                                                                                                                                                |
 
 - **Decision**: TBD
 
 ### Option B - Background Fetching for most relevant
 
-A variant of option A, where we keep track of the most relevant rooms and only include those in the job's request - to avoid wasted computations for rooms that are not being actively queried by users.
+A variant of option A, where we keep track of the most relevant Combination and only include those in the job's request - to avoid wasted computations for rooms that are not being actively queried by users.
 
-If a user queries for a room that the service does not have fresh data on, it then performs a synchronous call to the Engine service. The room is now considered relevant and it is included in the next runs of the job.
+If a user queries for a Combination that the service does not have fresh data on, we mark the Combination as relevant and attempt to retrieve its current rate via a synchronous call to the Engine service. An aggressive timeout limit will be enforced to avoid slow calls from the Engine from deteriorating UX. These sync requests will use a **Shared lock**, so two users asking for the same Combination at once only cost one Engine call. 
 
-(could fail. But we should still store that attempt, so it is clear the room is relevant now. Store it as an attempt, not as a rate. We don't serve it.)
+The 1k RPD budget is split in two: a floor for the cronjob, a ceiling for misses. Past the ceiling, we return descriptive error, and the job picks the Combination up next run - this avoids the issue of a crawl of cold Combinations from fully draining the daily limit.
 
-(Room relevancy could be most recently queried by customers. Keep them relevant for a few windows after the last query, so someone who comes back at minute 6 doesn't miss every time. Cap the set from the budget table. Over the cap, drop the least recently queried.)
+Relevancy could be most recently queried by customers. Keep them relevant for a few windows. As a result, we'll only have a price history for Combinations that were relevant.
 
-(The sync call sits on that user's request, so a slow Engine holds a web worker. Shared lock, so two users asking for the same Combination at once only cost one Engine call. Split the 1k: a floor for the cronjob, a ceiling for misses. Past the ceiling, descriptive error, and the job picks the Combination up next run. A crawl of cold Combinations is what hits that ceiling.)
-
-Combinations already in the set get the same early refresh and retry as option A. History only for Combinations that were relevant. One nobody queried has nothing for the internal history query.
-
-Fits the cap when the capped relevant set is a sweep option A could afford, and the miss ceiling stays small. Each miss is its own POST, which is why a burst of distinct cold Combinations can burn the ceiling quickly.
-
-| Pros    | Cons    |
-| --- | --- |
-| + Decreases potentially wasted computations    | - In an edge case The synchronous calls made in the "miss" scenario could consume the Engine's Rate limit |
-| + Flexible, as we can tune what constitutes a "relevant" room, adding filters or limits to the runs the job makes.    | - The miss is synchronous. That user waits, and if the Engine fails, that request fails.   |
-| + A failed miss is remembered, so the next job run retries it. Another user doesn't have to miss first.    | - Two things spend the token, the job and the request. The ceiling is what stops the misses from eating the job's budget.   |
-| + Already-relevant Combinations get the same leeway as option A.    | - History has gaps. We only recorded Combinations someone asked for.   |
+| Pros                                                                                                                                     | Cons                                                                                                                                  |
+| ---------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| + Flexible and more scalable - as we can tune relevancy criteria, allowing the system to operate further as the Combination space grows. | - More operation overhead as configurations - relevancy criteria, equest budget split between job and service - need to be optimized. |
+| + Decreases potentially wasted computations, optimizing costs.                                                                           | - History has gaps. We only recorded Combinations someone asked for.                                                                  |
+| + Can be marshelled into Option D with minimal changes.                                                                                  | - The miss is synchronous. That user waits, and if the Engine fails, that request fails.                                              |
+|                                                                                                                                          |                                                                                                                                       |
 
 - **Decision**: TBD
 
 ### Option C - On-demand single-flight
 
-No warmer. The read path looks up the latest Calculation. When it is missing or older than 5 minutes, that request calls the Engine for the one combination and waits. A shared lock collapses concurrent requests for the same combination into one call. The Calculation is stored on success. On failure the request gets a descriptive error, and nothing is served in its place unless we adopt the expired-rate answer in the open questions.
+No "hot" Combinations -  the read path looks up the latest Calculation. When it is missing or older than 5 minutes, that request calls the Engine for the one combination and waits. A shared lock collapses concurrent requests for the same combination into one call. The Calculation is stored on success. On failure the request gets a descriptive error, and nothing is served in its place unless we adopt the expired-rate answer in the open questions.
 
 There is no leeway. The user who crosses the 5-minute boundary is the one waiting, and the one who sees the failure. The breaker and a short cooldown still apply, so a down Engine does not turn every subsequent request into another POST.
 
-Batching does not happen in the steady state. Each combination expires on its own clock, and the call goes out at the moment of the miss. A combination queried all day costs about 288 requests. Three such combinations cost about 864. The full catalog of 36, all day, costs about 10,368 and does not fit. Sparse traffic is cheaper than that ceiling: a combination touched in one burst per hour costs about 24 requests that day, not 288.
+Batching does not happen  - Each combination expires on its own clock, and the call goes out at the moment of the miss.
+
+A combination queried all day costs about 288 requests. Three such combinations cost about 864. The full catalog of 36, all day, costs about 10,368 and does not fit. Sparse traffic is cheaper than that ceiling: a combination touched in one burst per hour costs about 24 requests that day, not 288.
 
 History is a trace of demand. A combination queried once an hour has about 24 points, not a 5-minute series.
-
-Fits the cap when about three or fewer combinations stay hot all day, or when demand comes in occasional bursts spread across many combinations. It does not fit a storefront that keeps the whole catalog warm.
 
 | Pros | Cons |
 | --- | --- |
@@ -200,47 +191,24 @@ Fits the cap when about three or fewer combinations stay hot all day, or when de
 
 - **Decision**: REJECTED. inability to Handle 36 hot combinations and no use of batching is unsustainable.
 
-### Option D - Refresh-ahead with micro-batching
+### Option D - Fetching most relevant with limited sweeps
 
-The steady-state read path is the same as Option A: serve the latest Calculation if it is inside 5 minutes, and do not call the Engine on that request.
+This is a variant of Option B with two important distinctions: We now sort based on Relevancy (instead of a boolean check), and we introduce an allowance of POSTs per run.
 
-When a served rate crosses a refresh threshold (around 4 minutes), or a request finds no current rate, the combination is added to a refresh queue. One worker drains the queue, groups whatever is waiting into as few batch POSTs as the cap allows, and writes the Calculations. Requests that still have a valid rate do not wait for that POST. A request with nothing current waits on the shared lock for that flush, up to a timeout, and then either receives the new rate or a descriptive error.
+Each run, the job takes the combinations that are stale or past the refresh threshold, orders them by relevancy, and sends only as many batches as this runs's allowance. The allowance paces the surviving budget across the day and keeps a reserve for retries. (Spent evenly, a 4-minute cadence with 200 requests held back is about two POSTs per run: about 72 combinations at a batch cap of 36). 
 
-The minute between the threshold and expiry is the retry window, for the combinations people are actually reading. A failed flush leaves the previous rate in place until it ages out, so an Engine error during refresh does not fail those user requests. The breaker and the daily pace sit on the worker. In the steady state the worker is the only caller of the Engine. The request path only enqueues.
+Relevancy is most recently queried, and Combinations that do not fit in the allowance are left stale on purpose.
 
-Cost follows combinations that were read in that interval, and it follows them in batches. The whole catalog, if every combination is read and all 36 fit in one POST, is the same 288 to 360 requests per day as Option A. A hot set of 200 with a batch cap of 36 is `ceil(200 / 36) × 288 ≈ 1,728` per day, which does not fit. Idle combinations are never enqueued.
-
-The first request for a combination, and the first request after a long gap, still pay Engine latency once. History is a 5-minute series for combinations that stay in demand, and a gap everywhere else.
-
-Fits the cap when the combinations read in one interval can be covered by the POSTs that interval can afford. Today's catalog fits. The 200-combination case above is Option E's region.
-
-| Pros | Cons |
-| --- | --- |
-| + Steady-state reads stay off the Engine, with the same leeway to retry as Option A, and only for combinations users are reading. | - The first request after a cold start or a long gap waits on a flush. How long that wait is depends on Engine latency, which we have not measured. |
-| + The batch API is used for whatever happens to need refreshing together, so a fully read catalog of 36 collapses to one POST per tick. | - A hot set larger than the budget table allows is not handled here. The worker would have to drop or defer combinations, which is Option E. |
-| + Idle combinations cost nothing, and a combination that stops being read stops being refreshed without a separate relevancy policy. | - History has gaps for combinations nobody queried. |
-| + One writer owns Engine calls in the steady state. | - A held-window serving policy (see the baseline) means the worker must finish before the published rate expires, or the next read finds nothing current. |
-
-- **Decision**: TBD
-
-### Option E - Budget-paced priority refresh
-
-The option for when the set we want to refresh does not fit in 1,000 requests. Option A with a 3,600-combination catalog and a batch cap of 36 is that case. So is Option D once the queue for a tick is longer than the calls that tick can spend. Option B meets the same wall when the relevant set, even after a cap, is still too big and we need a fairer rule than "most recently queried."
-
-Each tick, the scheduler takes the combinations that are stale or past the refresh threshold, orders them, and sends only as many batches as this tick's allowance. The allowance paces the surviving budget across the day and keeps a reserve for retries. Spent evenly, a 4-minute cadence with 200 requests held back is about two POSTs per tick: about 72 combinations at a batch cap of 36. Priority is most recently queried, with a per-hotel ceiling so one property cannot take the whole tick. Combinations that do not fit are left stale on purpose.
-
-A user request for a combination that was refreshed in time is a normal read. A user request for one that did not fit gets a descriptive "no current rate" response. A small reserve can still fund a synchronous fetch for that request, with the same ceiling and shared lock as Option B. The reserve is small on purpose. Once it is gone, the answer stays "no current rate" until a later tick admits the combination.
+The budget for synchronous fetching of 'misses' is smaller on purpose, to give greater priority to the job. Once it is gone, the answer stays "no current rate" until a later tick admits the combination.
 
 The cap is always met, because the cap is an input. What gives is coverage. The highest-priority combinations stay inside 5 minutes. The tail is explicitly unpriced, not silently stale. History exists only for combinations that were admitted.
 
-Fits any catalog size. The daily cap defines how many combinations can be current at once.
-
-| Pros | Cons |
-| --- | --- |
-| + Stays inside 1,000 requests at 100×, with a batch cap of 36, without a larger token. | - Some combinations a user asked for have no current rate, by policy, even while the Engine is healthy. |
-| + Pacing keeps a morning spike from spending the token before evening. The per-hotel ceiling keeps one property from crowding out the others. | - Freshness becomes partial. The internal history query shows the combinations we could afford, which will skew toward whatever the priority function rewards. |
-| + The same scheduler is the overflow policy for A, B, and D. Those options are the case where every candidate fits in the allowance. | - Priority, fairness, and the pace are product choices. A wrong priority function starves combinations we meant to keep current. |
-| + The reserve for synchronous fetches is bounded, so an enumeration of the tail cannot drain the warmer. | - Two user-visible outcomes (a rate, or a deliberate unavailable) have to be obvious in the API, or clients will treat "unavailable" as a transient 500 and retry into the reserve. |
+| Pros                                                                                         | Cons                                                                                                                                                                                |
+| -------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| + Fits any catalog size. The daily cap defines how many combinations can be current at once. | - Least optimal in terms of UX - As catalog size grows eventually combinations a user asked for have no current rate, by policy, even while the Engine is healthy.                  |
+| + Pacing keeps a morning spike from spending the token before evening.                       | - Freshness becomes partial. The internal history query shows the combinations we could afford, which will skew toward whatever the priority function rewards.                      |
+|                                                                                              | - Priority, fairness, and the pace are product choices. A wrong priority function starves combinations we meant to keep current.                                                    |
+|                                                                                              | - Two user-visible outcomes (a rate, or a deliberate unavailable) have to be obvious in the API, or clients will treat "unavailable" as a transient 500 and retry into the reserve. |
 
 - **Decision**: TBD
 
@@ -249,18 +217,11 @@ Fits any catalog size. The daily cap defines how many combinations can be curren
 They are one design with the knobs turned differently.
 
 - Option C fetches a single combination at the moment a read finds it stale, on the request path.
-- Option D batches those refreshes, and moves them ahead of expiry, while a still-valid rate is being served.
 - Option B keeps refreshing a remembered set through intervals where no read arrives, and uses Option C's synchronous call when a member of that set has gone stale.
 - Option A is Option B with the remembered set equal to the whole catalog, so the synchronous path stays unused.
-- Option E is the admission rule for the set produced by A, B, or D, once that set is larger than the calls left in the day.
+- Option D is the admission rule for the set produced by A, B once that set is larger than the calls left in the day.
 
-### Approaches that miss a constraint
-
-- One Engine call per user request spends at least 10,000 requests per day at the required traffic. The token allows 1,000, and nothing is stored for history. This is the current scaffold.
-- A timer that sends one POST per combination spends 36 × 288 = 10,368 requests per day to keep today's catalog warm. The batch API is what brings that down to 288.
-- Returning a rate older than 5 minutes as the current rate misses the validity requirement. Returning it labeled with its age is the open question on errors, and it is a contract change, not a way to stretch the budget.
-- A second token, or a higher daily cap, would move the 100× row of the budget table. The constraint we have is one token at 1,000 per day. Whether that can change is an open question, not an option available to this service.
-- The Engine API is pull-only. A design where the Engine pushes on change would need an API we do not have.
+---
 
 ## 8. Detailed Design (TBD)
 
