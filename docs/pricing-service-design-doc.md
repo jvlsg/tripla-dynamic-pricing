@@ -121,7 +121,7 @@ History volume tracks the same set. A 5-minute series is 288 rows per Combinatio
 
 Every option below does the following.
 
-- Persist each successful Engine Calculation (combination, rate, observed_at). The current rate is the latest Calculation still inside 5 minutes. Older Calculations stay as history.
+- Persist each successful Engine Calculation (combination, rate, calculated_at). The current rate is the latest Calculation still inside 5 minutes. Older Calculations stay as history.
 - Serve reads from any number of web processes. A call to the Engine takes a lock those processes share, so two instances cannot pay twice for the same refresh.
 - On repeated Engine failures, a **Circuit breaker** stops further calls until a cooldown passes. A down Engine must not be able to consume the day's budget.
 
@@ -149,9 +149,9 @@ Fits the 1k cap while one sweep is a handful of POSTs. Today the sweep is one PO
 | + We get the full price history for every Combination, even ones no user looked up. Potentially interesting for analytics                                              |                                                                                                                                                                |
 | + A single workload - the job - owns the request budget.                                                                                                               |                                                                                                                                                                |
 
-- **Decision**: TBD
+- **Decision**: REJECTED - See Option B decision
 
-### Option B - Background Fetching for most relevant
+### Option B - Background Fetching for most relevant (CHOSEN)
 
 A variant of option A, where we keep track of the most relevant Combination and only include those in the job's request - to avoid wasted computations for rooms that are not being actively queried by users.
 
@@ -161,14 +161,14 @@ The 1k RPD budget is split in two: a floor for the cronjob, a ceiling for misses
 
 Relevancy could be most recently queried by customers. Keep them relevant for a few windows. As a result, we'll only have a price history for Combinations that were relevant.
 
-| Pros                                                                                                                                     | Cons                                                                                                                                  |
-| ---------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| + Flexible and more scalable - as we can tune relevancy criteria, allowing the system to operate further as the Combination space grows. | - More operation overhead as configurations - relevancy criteria, equest budget split between job and service - need to be optimized. |
-| + Decreases potentially wasted computations, optimizing costs.                                                                           | - History has gaps. We only recorded Combinations someone asked for.                                                                  |
-| + Can be marshelled into Option D with minimal changes.                                                                                  | - The miss is synchronous. That user waits, and if the Engine fails, that request fails.                                              |
-|                                                                                                                                          |                                                                                                                                       |
+| Pros                                                                                                                                     | Cons                                                                                                                                                                                 |
+| ---------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| + Flexible and more scalable - as we can tune relevancy criteria, allowing the system to operate further as the Combination space grows. | - More operation overhead as configurations - relevancy criteria, equest budget split between job and service - need to be optimized.                                                |
+| + Decreases potentially wasted computations, optimizing costs.                                                                           | - History has gaps. We only recorded Combinations someone asked for.                                                                                                                 |
+| + Can be marshelled into Option D with minimal changes.                                                                                  | - The miss is synchronous. That user waits, and if the Engine fails, that request fails.                                                                                             |
+|                                                                                                                                          | - More complex implementation & violation of single-responsability principle, as need to split request budget / circuit breaker between 2 workloads because both may call the Engine |
 
-- **Decision**: TBD
+- **Decision**: CHOSEN - The key factor behind this choice is flexibility - with minimal changes to code and configurations, we can make it implement the behavior from option A or D. Because we still have open questions regarding the Engine's limits, flexibility is essential.
 
 ### Option C - On-demand single-flight
 
@@ -210,7 +210,7 @@ The cap is always met, because the cap is an input. What gives is coverage. The 
 |                                                                                              | - Priority, fairness, and the pace are product choices. A wrong priority function starves combinations we meant to keep current.                                                    |
 |                                                                                              | - Two user-visible outcomes (a rate, or a deliberate unavailable) have to be obvious in the API, or clients will treat "unavailable" as a transient 500 and retry into the reserve. |
 
-- **Decision**: TBD
+- **Decision**: REJECTED - See Option B decision
 
 ### How the options relate
 
@@ -223,62 +223,167 @@ They are one design with the knobs turned differently.
 
 ---
 
-## 8. Detailed Design (TBD)
+## 8. Detailed Design
 
-Organize by component or by flow, whichever makes dependencies clearest. For each
-part, describe the behavior first and the code-level shape second.
+### Interfaces and contracts
 
-### 8.1 Components and services affected
+#### `GET /api/v1/pricing`
 
-One subsection per system touched, stating what changes and who owns it.
+Required query parameters: `period`, `hotel`, `room`. A stored Calculation still inside its window and a successful synchronous Engine call return the same body. `error.message` is written by this Service.
 
-### 8.2 Data model and storage
+**200**
 
-New or changed tables, schemas, indexes, and retention. Show the schema and a
-populated example row. State the idempotency / uniqueness key explicitly.
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `rate` | yes | The rate being served. |
+| `calculated_at` | yes | When the Engine returned this Calculation. |
+| `expires_at` | yes | When this Service stops serving it. |
 
-### 8.3 Interfaces and contracts
+```json
+{
+  "rate": "15000",
+  "calculated_at": "2026-11-29T09:00:00Z",
+  "expires_at": "2026-11-29T09:05:00Z"
+}
+```
 
-New or changed APIs, RPCs, events, and message schemas. Include field-level comments
-and mark required fields. No `// TBD` in an approved doc.
+**Errors**
 
-### 8.4 Key flows and state transitions
+`error` is on every non-200. 
 
-Step-by-step walkthroughs of the important paths, including the unhappy ones. Where
-an entity moves through statuses, show the state machine and who transitions it.
+`last_expired_rate` is on `rate_pending`, `engine_unavailable`, `engine_timeout`, and `engine_error` if a previous Calculation isavailable, and omitted otherwise. Its `expires_at` is in the past. 
 
-### 8.5 Failure handling, idempotency, and retries
+We leave up to the Frontend the decision of whether or not to display this expired rate.
 
-For each external call and async hop: what happens on timeout, duplicate delivery,
-partial failure, and out-of-order events. Name the idempotency key and the retry
-mechanism.
+The status and `Retry-After` are unchanged by its presence. `missing_parameter` and `invalid_parameter` never include it.
 
-### 8.6 (Optional) Manual and operational flows
+| Field                           | Required                   | Meaning                                                                       |
+| ------------------------------- | -------------------------- | ----------------------------------------------------------------------------- |
+| `error.code`                    | yes                        | One of the codes below.                                                       |
+| `error.message`                 | yes                        | Text below.                                                                   |
+| `error.request_id`              | yes                        | Id of this request.                                                           |
+| `last_expired_rate`             | no                         | Last stored Calculation. Non-nullable. Absent, not null, when none is stored. |
+| `last_expired_rate.rate`        | when the parent is present |                                                                               |
+| `last_expired_rate.calculated_at` | when the parent is present |                                                                               |
+| `last_expired_rate.expires_at`  | when the parent is present |                                                                               |
 
-Any step that requires a human (support, ops, on-call). Use when the design has
-a manual step, and say whether it is temporary.
+```json
+{
+  "error": {
+    "code": "engine_unavailable",
+    "message": "The pricing model is temporarily unavailable, so no new rate was requested.",
+    "request_id": "6f1c0b2e-9a4d-4e1a-8c3b-1d2e3f4a5b6c"
+  },
+  "last_expired_rate": {
+    "rate": "15000",
+    "calculated_at": "2026-11-29T08:40:00Z",
+    "expires_at": "2026-11-29T08:45:00Z"
+  }
+}
+```
+
+| Status | `error.code` | `error.message` | When |
+| --- | --- | --- | --- |
+| 400 | `missing_parameter` | Missing required parameters: period, hotel, and room. | A required parameter is absent or blank. |
+| 400 | `invalid_parameter` | Invalid period. Must be one of: Summer, Autumn, Winter, Spring. | Names the rejected field and its allowlist. |
+| 503 | `rate_pending` | No current rate for this room yet. It is queued for the next refresh. | No fresh Calculation, and this request does not call the Engine. `Retry-After` is set. |
+| 503 | `engine_unavailable` | The pricing model is temporarily unavailable, so no new rate was requested. | The circuit breaker is open. `Retry-After` is set. |
+| 504 | `engine_timeout` | The pricing model did not respond in time. | The synchronous call did not finish in time. |
+| 502 | `engine_error` | The pricing model could not calculate a rate for this request. | The Engine returned an error on the synchronous call. |
+
+#### `GET /api/v1/pricing/history`
+
+(TBD whether this is publicly exposed or not)
+
+Reads stored Calculations for one Combination. It does not make calls to the engine nor change which Combinations are refreshed.
+
+Required query parameters: `period`, `hotel`, `room`. Optional: `from` (inclusive) and `to` (exclusive) on `calculated_at`, `limit` (max 50), and `cursor`.
+
+Rows are newest first (`calculated_at` descending, row id as the tie-break). Further pages move toward older rows, so a Calculation stored while a client is paging does not shift a page it already holds a cursor for. `next_cursor` is absent on the last page. Send it back unchanged with the same `period`, `hotel`, `room`, `from`, `to`, and `limit`.
+
+A row is `rate` and `calculated_at`. `expires_at` stays on the current-rate response.
+
+**200**
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `calculations` | yes | Empty when nothing in the window is stored. |
+| `calculations[].rate` | yes | |
+| `calculations[].calculated_at` | yes | |
+| `next_cursor` | no | Opaque. Present when another page exists. |
+
+```json
+{
+  "calculations": [
+    { "rate": "15000", "calculated_at": "2026-11-29T09:00:00Z" },
+    { "rate": "14800", "calculated_at": "2026-11-29T08:55:00Z" }
+  ],
+  "next_cursor": "opaque"
+}
+```
+
+Errors use the same `error` object. This route has no `last_expired_rate`. Parameter errors for `period`, `hotel`, and `room` are the same 400s as `GET /api/v1/pricing`.
+
+| Status | `error.code` | `error.message` | When |
+| --- | --- | --- | --- |
+| 400 | `invalid_parameter` | Invalid from. Must be an ISO-8601 timestamp. | `from` or `to` does not parse. The message names the field. |
+| 400 | `invalid_parameter` | Invalid from. Must be earlier than to. | `from` is not before `to`. |
+| 400 | `invalid_parameter` | Invalid limit. Must be between 1 and 500. | |
+| 400 | `invalid_parameter` | Invalid cursor. | The cursor does not parse, or the other query parameters differ from the page that issued it. |
+
+### Data model and storage
+
+- `Period`  is remains as a code enum
+- We create a `Combinations` (Name TBD) table, populated via a migration, with the following columns
+  - Hotel
+  - Room
+  - Period
+  - Last queried at (timestamp)
+- `Combinations` will be indexed 
+- We create a new table `Calculations`  (Name TBD)  with columns:
+  - Combination ID
+  - The calculated rate
+  - Calculated at (timestamp) 
+  - Expires at (timestamp)
+- `Calculations` will be indexed at Combination + Calculated at
+
+### Infrastructure Setup
+
+Four containers. The service and the cron run the same image with different commands (`bin/rails server` and `bin/jobs`). Splitting them lets the service scale with traffic while the cron stays at one replica, so the Engine budget is spent once. Postgres and Redis are separate so both app processes can share durable history and short-lived coordination.
+
+- **Service** serves reads. It calls the Engine only on a miss. A lock in the service process collapses concurrent sync calls for the same Combination into one POST. That lock does not block the cron.
+- **Cron** is one replica. It owns the sweep.
+- **Postgres** holds Solid Queue and the calculation history. The queue needs row locks once two processes run, and the history has to survive a restart of either app container.
+- **Redis** holds the current rates and the daily split between the cron and the miss path. Persistence is on, so a restart keeps today's spend.
+
+### Circuit Breaker
+
+The `rate-api` client will use the [Stoplight](https://github.com/bolshakov/stoplight) library with Redis as a datastore.
+
+### Engine Request budgeting
+
+We assume the 1k RPD rate limit on `rate-api` is a rolling window. We'll use the [Pause](https://rubydoc.info/gems/pause/0.5.1) library with Redis as a Datastore
+
+### UTC as default
+
+All timestamps must be in UTC. We delegate any TZ conversion to the FE. 
+
+### Pricing History (TBD)
+
+Maybe instead of returning all, we can do a deterministic ID-based hash sampling?
+
+### Failure handling, idempotency, and retries
+
+(Is there anything more we need to add that wasn't mentioned beforehand?)
 
 ## 10. Security, Privacy, and Compliance (TBD)
 
 - **Authentication and authorization**: who or what can call each new interface;
 how inbound webhooks or callbacks are verified.
-- **Data handling**: what personal or sensitive data is created, moved, stored, or
-sent to third parties; retention and deletion.
 - **Threat considerations**: injection, tampering, replay, privilege escalation, and
 the mitigation for each that applies.
 - **Audit**: which actions must be auditable and where the audit trail lives.
 - **Compliance**: any regulatory obligation this design satisfies or creates.
-
-## 11. Observability and Operational Readiness (TBD)
-
-> Rationale: designs without monitoring, alerting, or on-call guidance leave the
-> first signal of failure to be a customer report rather than an alert.
-
-- **Metrics and dashboards**: what is emitted and where to look.
-- **Alerts**: conditions, thresholds, and the owning rotation.
-- **Runbook**: what on-call does for each alert; link to the runbook once written.
-- **Third-party reliability**: expected failure modes of external dependencies and
-how the system degrades.
 
 ## 12. Testing Strategy (TBD)
 
@@ -303,6 +408,7 @@ parity between environments or between simulated and real paths will be verified
 - Is there any requirement to use a more robust DB (e.g. Postgres) for this delivery, or would using SQLite be acceptable ?
 - In the case of a `rate-api` outage, should the Pricing service return previously calculated rates (if available) to users ? Or just return them an error?
 - If we obtain new rates before the current 5 minute window expires, can we cut over to the new values immediately, or should we wait the whoie 5 minutes ?
+- Should `GET /api/v1/pricing/history` be exposed on this API, and if so to whom? Section 5.1 describes an internal caller. Public exposure is a product decision. The contract in 8.1 is the same either way.
 
 ---
 
