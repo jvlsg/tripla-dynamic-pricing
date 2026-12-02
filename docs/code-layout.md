@@ -2,7 +2,7 @@
 
 How this Rails 7.1 API-only app is arranged today, and the shape it grows into. File paths are constant names. `app/` is autoloaded and reloaded in development. `config.autoload_lib` also autoloads `lib/`, which is why `lib/rate_api_client.rb` is `RateApiClient` with no `require`.
 
-Gem and infrastructure choices that this layout assumes are in [library-findings.md](library-findings.md).
+Behavior, storage, budgets, and refresh policy are specified in [pricing-service-design-doc.md](pricing-service-design-doc.md). That document wins where this one disagrees. The cron is not the only caller of the Engine. Prices are rows in Postgres. Gem notes that this layout still assumes are in [library-findings.md](library-findings.md), under the same rule.
 
 ## What is here now
 
@@ -74,18 +74,18 @@ app/
     pricing_query_contract.rb          # dry-validation allowlists, later a batch contract
   services/
     pricing/
-      fetch_rate.rb                    # read cache, or wait on the single-flight lock
-      refresh_rates.rb                 # one batched upstream call, write cache, count quota
+      fetch_rate.rb                    # read Postgres, or the miss path under the Redis lock
+      refresh_rates.rb                 # batched Engine call for relevant Combinations, write Calculations
   jobs/
     application_job.rb
-    refresh_rates_job.rb               # Solid Queue recurring job, the only upstream writer
+    refresh_rates_job.rb               # Solid Queue recurring job. Does not take the miss lock.
   models/
-    application_record.rb              # only if a row is actually stored
+    application_record.rb
+    combination.rb                     # seeded catalog, last_queried_at
+    calculation.rb                     # price, calculated_at, expires_at
 config/
   initializers/
-    opentelemetry.rb
-    sentry.rb
-    redis.rb
+    redis.rb                           # Pause, Stoplight, miss lock. OpenTelemetry and Sentry stay deferred.
   cache.yml                            # only if Solid Cache is adopted later
   recurring.yml                        # Solid Queue schedule for the refresher
   queue.yml
@@ -111,9 +111,9 @@ Leave `app/channels/` in place until Action Cable is actually removed from `conf
 | `app/controllers/api/v1/` | HTTP only. Read the contract result, call `fetch_rate`, render the rate or the error envelope. No upstream URL, no cache key, no TTL arithmetic. |
 | `app/contracts/` | Input rules that must fail before any upstream call is spent. The three allowlists move here from the controller. |
 | `app/clients/` | The upstream HTTP boundary. Knows the path, the token header, the batch JSON, and how a Faraday error looks. Does not know the 5-minute window. |
-| `app/services/pricing/` | The window, the lock, and the quota. `fetch_rate` serves a cached rate younger than 5 minutes. `refresh_rates` is the only method that calls the client on the happy path. |
-| `app/jobs/` | Schedule and retries for `refresh_rates`. The job does not contain pricing rules. Web processes do not enqueue an upstream call per request. |
-| `app/models/` | A table, if one appears (audit of quotes, Solid Queue's own tables). The hot 36 rates are Redis keys, not rows. |
+| `app/services/pricing/` | The 5-minute window, the miss lock, and the two Pause budgets. `fetch_rate` returns a Calculation that is still inside the window, or takes the miss path. `refresh_rates` is the cron's batched send. |
+| `app/jobs/` | Schedule and the single retry for `refresh_rates`. The job does not take the miss lock. A user request does not enqueue a job to call the Engine. |
+| `app/models/` | `combinations` and `calculations`, plus Solid Queue's tables. The current price is the newest unexpired Calculation. |
 | `openapi/` | The document consumer clients are generated from. Tests assert the running response matches it. |
 | `test/<same tree>` | One test file per class. Controller tests keep using the HTTP entrypoint. Client tests stub with `webmock`. Freshness tests move time. They do not record cassettes of the rate model. |
 
@@ -123,10 +123,10 @@ The code layout only holds if the refresh runs once.
 
 | Process | Runs | Does not |
 |---|---|---|
-| Puma (`bin/rails server`) | `PricingController`, `fetch_rate`, Redis reads | The upstream POST, except the locked fallback for a key the warmer has never stored |
-| Solid Queue (`bin/jobs`) | `RefreshRatesJob` on a schedule | Serve user traffic |
+| Puma (`bin/rails server`) | `PricingController`, `fetch_rate`, the miss-path Engine POST under the Redis lock | The sweep |
+| Solid Queue (`bin/jobs`) | `RefreshRatesJob` on the configured interval | Serve user traffic, take the miss lock |
 
-Both processes share PostgreSQL (Solid Queue) and Redis (rates, lock, daily counter). SQLite in `config/database.yml` is the scaffold default. It is replaced before a second process polls the queue. More than one Puma worker is safe for reads. More than one refresher is not, unless the Redis lock is the single writer.
+Both processes share PostgreSQL (`combinations`, `calculations`, Solid Queue) and Redis (Pause, Stoplight, the miss lock). SQLite in `config/database.yml` is the scaffold default. It is replaced before a second process polls the queue. More than one Puma process is safe. The cron stays at one replica. The miss lock stops two service processes from spending the miss budget twice on one Combination. It does not coordinate with the cron.
 
 Development and test set `config.cache_store = :null_store` unless caching is turned on. A `fetch_rate` implementation that calls `Rails.cache` will look like a miss on every request until the test and development stores are set to a real store.
 

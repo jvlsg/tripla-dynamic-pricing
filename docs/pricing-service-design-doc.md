@@ -1,10 +1,13 @@
 ## 1. Summary
 
-Engineering desing for the pricing service 
+Engineering design for the pricing service.
+
+This document is the spec. Where [code-layout.md](code-layout.md) or [library-findings.md](library-findings.md) disagree with it, this document wins.
 
 ## 2. Related Documents
 
-See [../README.md](../README.md)
+- [../README.md](../README.md) — the assignment
+- [code-layout.md](code-layout.md) — scaffold map. Withdrawn where it describes a job-only refresh or prices stored in Redis.
 
 ## 3. Context and Motivation
 
@@ -22,14 +25,15 @@ Our Data and AI team built the `Pricing Engine` a powerful model to handle this,
 
 ## 4. Glossary
 
-| Term                        | Definition                                                                                                                                    |
-| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| Pricing Engine, or Engine   | Aka `rate-api` , `Dynamic pricing`. Analyitical engine that performs the Calculation to determine current rates                               |
-| Pricing Service, or Service | Aka `proxy`. The service that provides an API for FE clients to query for the current rates for a specific room + hotel + Period combination. |
-| Period                      | Aka. `Season` (Winter, Summer,..)                                                                                                             |
-| Combination                 | One `(period, hotel, room)`. Hotel + room + Period.                                                                                           |
-| Calculation                 | The rate calculated by the Engine for a given Combination                                                                                     |
-|                             |                                                                                                                                               |
+| Term                        | Definition                                                                                                                                                          |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Pricing Engine, or Engine   | Aka `rate-api`. Computes the current price for a Combination. Exposes `POST /pricing` only.                                                                        |
+| Pricing Service, or Service | Aka `proxy`. API for the current price of a Combination, and for the Calculations we have stored.                                                                  |
+| Period                      | Season: `Summer`, `Autumn`, `Winter`, `Spring`.                                                                                                                     |
+| Combination                 | One Engine triple `(period, hotel, room)`. `room` is a room type (`SingletonRoom`, `BooleanTwin`, `RestfulKing`), not a physical door. The catalog is the 36-row cartesian product. |
+| Calculation                 | A price for a Combination: the price string, when this Service accepted it, and when it expires.                                                        |
+| Price, or `rate`            | The price string on a Calculation (the Engine returns `"15000"`). This is not an Engine request rate.                                                              |
+| Engine request budget       | How many `POST /pricing` calls this Service sends per period. Two Pause actions in Redis. Not the price.                                                            |
 
 ## 5. Requirements and Scope
 
@@ -40,15 +44,15 @@ This service will be responsible for providing rates to our users while respecti
 
 ### 5.1 Functional requirements / supported use cases
 
-- As a user, I can query for the current rates of a specific room in given hotel for a particular `Period`.
-- As a user, the rate for a hotel + room + period should remain the same during a ~5 minute window
-- As an internal user, I can query historical rate data for a given hotel + room + period.
+- As a user, I can query the current price of a room type in a hotel for a Period.
+- As a user, the price I am served is the newest Calculation still inside 5 minutes.
+- As an user / internal user, I can query stored Calculations for a Combination. History is the Calculations we fetched. A Combination nobody has asked for has no rows, and a relevant one can miss a window. Gaps are acceptable.
 
 ### 5.2 Non-functional requirements
 
 #### Freshness
 
-We want the service to give customers the most the most up to date rates within the 5 minute freshness window.
+Serve the newest Calculation whose `expires_at` is still in the future. Five minutes is a maximum age. A newer successful Calculation is what readers see as soon as it is stored.
 
 #### Throughput & Budget
 
@@ -64,30 +68,29 @@ The service currently has hardcoded data throughout its code (RATE_API_TOKEN, ho
 
 #### Error Handling
 
-If the Engine fails during a run, the error must be gracefully handled by the service and not fail the user's request outright.
+An Engine failure fails the user's request only when there is no other recourse (i.e. no fresh Calculation stored and the Engine fails).
 
-The API the pricing Service provides to customers should gracefully handle errors (timeouts, etc) from the Engine - returning descriptive error messages.
+The Service returns the last expired Calculation, if one is available, but the frontend decides whether to display it or not.
 
 ### 5.3 Prior decisions and fixed constraints
 
-- 1k RPD rate limit of the Engine
-- Engine service API
+- Engine quota: 1,000 `POST /pricing` requests per day per token. This Service counts its own sends and does not read the Engine's counter.
+- Engine API: `POST /pricing` with an `attributes` array. The documented response is a `rates` array of prices. No history endpoint, and no timestamp on a price.
+- Catalog: 4 periods × 3 hotels × 3 room types = 36 Combinations. A batch of 36 fits in one POST (manual test).
 
 ### 5.4 Out of scope
 
-- Managing (Adding, Removing) hotels and rooms. The Engine's `rate-api` currently depends on the existing (hardcoded) values.
-- (TBC) Setting up retention policies for Historical data fetched
-
-## 6. Success Metrics and SLOs (TBD)
-
-(TBD - Latency and Availability SLOs )
+- Managing (adding, removing) hotels and rooms. The Engine depends on the seeded values.
+- Retention. Keep every stored Calculation. No purge job.
+- Authentication and authorization. Both routes ship without it. Authz can be added later.
+- Numeric SLOs and an observability stack beyond structured logging.
 
 ## 7. High-Level Design
 
 The Service will not only act as a simple 'proxy' to the Engine, but will store computed rates in its database, so that we can:
 
-- provide users with the most up-to-date rates 
-- track the historical price variation (TBD if full history is a strong requirement or not)
+- provide users with the newest price still inside 5 minutes
+- keep the Calculations we fetched. Full coverage of the catalog is not required. Gaps are acceptable.
 
 ## Alternatives Considered
 
@@ -121,11 +124,9 @@ History volume tracks the same set. A 5-minute series is 288 rows per Combinatio
 
 Every option below does the following.
 
-- Persist each successful Engine Calculation (combination, rate, calculated_at). The current rate is the latest Calculation still inside 5 minutes. Older Calculations stay as history.
-- Serve reads from any number of web processes. A call to the Engine takes a lock those processes share, so two instances cannot pay twice for the same refresh.
-- On repeated Engine failures, a **Circuit breaker** stops further calls until a cooldown passes. A down Engine must not be able to consume the day's budget.
-
-One policy is still open and changes the refresher's deadline. Either the rate we publish is held for the rest of its 5-minute window (a newer Calculation is stored, and becomes the served rate only when that window ends), or the newest Calculation inside the window replaces it immediately. A held window means the next Calculation has to be ready before the current one expires. The fetch options work with either answer.
+- Persist each successful Calculation, including when the price string is unchanged. `calculated_at` is when this Service accepts the response, in UTC. The Engine payload has no timestamp. `expires_at` is `calculated_at` plus 5 minutes. The served price is the newest Calculation with `expires_at` in the future. A newer one replaces it immediately.
+- Serve reads from any number of web processes. Concurrent sync misses for one Combination share a Redis lock so the miss budget is spent once. The cron does not take that lock.
+- On repeated Engine failures, one Stoplight breaker stops both workloads until the cool-off passes. Both workloads share one failure count.
 
 ### Option A - Background Fetching for all
 
@@ -155,11 +156,11 @@ Fits the 1k cap while one sweep is a handful of POSTs. Today the sweep is one PO
 
 A variant of option A, where we keep track of the most relevant Combination and only include those in the job's request - to avoid wasted computations for rooms that are not being actively queried by users.
 
-If a user queries for a Combination that the service does not have fresh data on, we mark the Combination as relevant and attempt to retrieve its current rate via a synchronous call to the Engine service. An aggressive timeout limit will be enforced to avoid slow calls from the Engine from deteriorating UX. These sync requests will use a **Shared lock**, so two users asking for the same Combination at once only cost one Engine call. 
+If a user queries for a Combination that has no fresh Calculation, the Service marks it relevant and calls the Engine synchronously. The sync timeout defaults to 2 seconds. Concurrent sync calls for that Combination share a Redis lock, so they spend the miss budget once. The cron does not take the lock.
 
-The 1k RPD budget is split in two: a floor for the cronjob, a ceiling for misses. Past the ceiling, we return descriptive error, and the job picks the Combination up next run - this avoids the issue of a crawl of cold Combinations from fully draining the daily limit.
+The 1,000 POST/day budget is split across two Pause actions: a cron cap and a miss cap. Defaults are 800 and 200. Both are configuration. Past the miss cap, the request gets `rate_pending` and the cron can pick the Combination up on a later tick.
 
-Relevancy could be most recently queried by customers. Keep them relevant for a few windows. As a result, we'll only have a price history for Combinations that were relevant.
+A Combination stays relevant for 30 minutes after the last valid `GET /api/v1/pricing`. History exists only for Combinations that were refreshed.
 
 | Pros                                                                                                                                     | Cons                                                                                                                                                                                 |
 | ---------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -168,7 +169,7 @@ Relevancy could be most recently queried by customers. Keep them relevant for a 
 | + Can be marshelled into Option D with minimal changes.                                                                                  | - The miss is synchronous. That user waits, and if the Engine fails, that request fails.                                                                                             |
 |                                                                                                                                          | - More complex implementation & violation of single-responsability principle, as need to split request budget / circuit breaker between 2 workloads because both may call the Engine |
 
-- **Decision**: CHOSEN - The key factor behind this choice is flexibility - with minimal changes to code and configurations, we can make it implement the behavior from option A or D. Because we still have open questions regarding the Engine's limits, flexibility is essential.
+- **Decision**: CHOSEN. Flexibility is the reason: the remembered set, the two caps, and the cadence are configuration, so the same code can run closer to Option A or Option D when the catalog or the Engine limits change.
 
 ### Option C - On-demand single-flight
 
@@ -236,7 +237,7 @@ Required query parameters: `period`, `hotel`, `room`. A stored Calculation still
 | Field | Required | Meaning |
 | --- | --- | --- |
 | `rate` | yes | The rate being served. |
-| `calculated_at` | yes | When the Engine returned this Calculation. |
+| `calculated_at` | yes | When this Service accepted the Engine response, UTC. |
 | `expires_at` | yes | When this Service stops serving it. |
 
 ```json
@@ -293,11 +294,11 @@ The status and `Retry-After` are unchanged by its presence. `missing_parameter` 
 
 #### `GET /api/v1/pricing/history`
 
-(TBD whether this is publicly exposed or not)
+Ships on this API with no authentication. Authz can be added later. The route is the internal history query from section 5.1.
 
-Reads stored Calculations for one Combination. It does not make calls to the engine nor change which Combinations are refreshed.
+Reads stored Calculations for one Combination. It does not call the Engine and does not change `last_queried_at`.
 
-Required query parameters: `period`, `hotel`, `room`. Optional: `from` (inclusive) and `to` (exclusive) on `calculated_at`, `limit` (max 50), and `cursor`.
+Required query parameters: `period`, `hotel`, `room`. Optional: `from` (inclusive) and `to` (exclusive) on `calculated_at`, `limit` (default 1, max 100), and `cursor`.
 
 Rows are newest first (`calculated_at` descending, row id as the tie-break). Further pages move toward older rows, so a Calculation stored while a client is paging does not shift a page it already holds a cursor for. `next_cursor` is absent on the last page. Send it back unchanged with the same `period`, `hotel`, `room`, `from`, `to`, and `limit`.
 
@@ -328,88 +329,149 @@ Errors use the same `error` object. This route has no `last_expired_rate`. Param
 | --- | --- | --- | --- |
 | 400 | `invalid_parameter` | Invalid from. Must be an ISO-8601 timestamp. | `from` or `to` does not parse. The message names the field. |
 | 400 | `invalid_parameter` | Invalid from. Must be earlier than to. | `from` is not before `to`. |
-| 400 | `invalid_parameter` | Invalid limit. Must be between 1 and 500. | |
+| 400 | `invalid_parameter` | Invalid limit. Must be between 1 and 100. | |
 | 400 | `invalid_parameter` | Invalid cursor. | The cursor does not parse, or the other query parameters differ from the page that issued it. |
 
 ### Data model and storage
 
-- `Period`  is remains as a code enum
-- We create a `Combinations` (Name TBD) table, populated via a migration, with the following columns
-  - Hotel
-  - Room
-  - Period
-  - Last queried at (timestamp)
-- `Combinations` will be indexed 
-- We create a new table `Calculations`  (Name TBD)  with columns:
-  - Combination ID
-  - The calculated rate
-  - Calculated at (timestamp) 
-  - Expires at (timestamp)
-- `Calculations` will be indexed at Combination + Calculated at
+`period` stays a code enum: `Summer`, `Autumn`, `Winter`, `Spring`.
 
-### Infrastructure Setup
+`combinations`, seeded by migration with the 36 Engine triples:
 
-Four containers. The service and the cron run the same image with different commands (`bin/rails server` and `bin/jobs`). Splitting them lets the service scale with traffic while the cron stays at one replica, so the Engine budget is spent once. Postgres and Redis are separate so both app processes can share durable history and short-lived coordination.
+| Column | Notes |
+| --- | --- |
+| `hotel` | |
+| `room` | Room type. |
+| `period` | |
+| `last_queried_at` | UTC. Null until a valid pricing query. |
 
-- **Service** serves reads. It calls the Engine only on a miss. A lock in the service process collapses concurrent sync calls for the same Combination into one POST. That lock does not block the cron.
-- **Cron** is one replica. It owns the sweep.
-- **Postgres** holds Solid Queue and the calculation history. The queue needs row locks once two processes run, and the history has to survive a restart of either app container.
-- **Redis** holds the current rates and the daily split between the cron and the miss path. Persistence is on, so a restart keeps today's spend.
+Unique index on `(hotel, room, period)`.
 
-### Circuit Breaker
+`calculations`:
 
-The `rate-api` client will use the [Stoplight](https://github.com/bolshakov/stoplight) library with Redis as a datastore.
+| Column | Notes |
+| --- | --- |
+| `combination_id` | |
+| `rate` | Price string, stored as the Engine sent it. |
+| `calculated_at` | UTC. When this Service accepted the response. |
+| `expires_at` | `calculated_at` + 5 minutes. |
 
-### Engine Request budgeting
+Index on `(combination_id, calculated_at)`. The current price is the newest row with `expires_at` in the future. Every accepted price is a new row.
 
-We assume the 1k RPD rate limit on `rate-api` is a rolling window. We'll use the [Pause](https://rubydoc.info/gems/pause/0.5.1) library with Redis as a Datastore
+### Infrastructure
 
-### UTC as default
+Four containers. The service and the cron run the same image with different commands (`bin/rails server` and `bin/jobs`). The service scales with traffic. The cron stays at one replica. Postgres and Redis are separate.
 
-All timestamps must be in UTC. We delegate any TZ conversion to the FE. 
+- **Service** serves reads and calls the Engine on a miss.
+- **Cron** owns the sweep. 
+- **Postgres** holds `combinations`, `calculations`, and Solid Queue. Prices are read from `calculations`.
+- **Redis** holds the two Pause budgets, the Stoplight state, and the miss-path lock. Persistence is on, so a restart keeps today's spend. Redis does not store prices. In this section, "rate" means Engine requests per period.
 
-### Pricing History (TBD)
+### Configuration
 
-Maybe instead of returning all, we can do a deterministic ID-based hash sampling?
+Read at boot from the environment. Defaults:
+
+| Knob | Default |
+| --- | --- |
+| Cron Pause cap | 800 sends / 24h |
+| Miss Pause cap | 200 sends / 24h |
+| Refresh interval | 240 seconds |
+| Relevancy | 30 minutes |
+| Sync timeout | 2 seconds |
+| Cron timeout | 10 seconds |
+| Breaker threshold | 5 consecutive failures |
+| Breaker cool-off | 5 minutes |
+| Batch size | 36 |
+
+The process refuses to boot when the two caps sum to more than 1,000. The caps and the interval are the knobs expected to move. The others live in the same config object so a later change is the same kind of edit.
+
+### Miss-path lock
+
+Redis lock per Combination, taken only by the sync path. The winner sends one POST and records the outcome (the new Calculation, or the error code). Other misses already waiting block until that outcome appears, or until the 2-second sync timeout, and return the same result. The lock expires after 2 seconds so a crashed winner does not stick. The cron never acquires it. A sweep and a miss may both send for the same Combination; they spend different budgets.
+
+### Request path (`GET /api/v1/pricing`)
+
+1. Validate `period`, `hotel`, and `room` against the seeded Combinations. Invalid or blank parameters return the 400s above. They do not update `last_queried_at`.
+2. Set `last_queried_at` to now.
+3. If a Calculation has `expires_at` in the future, return 200 with the newest one.
+4. If the breaker is open, return `engine_unavailable`. `Retry-After` is the remaining cool-off. Attach `last_expired_rate` when an older Calculation exists.
+5. If the miss Pause action is blocked, return `rate_pending`. `Retry-After` is the seconds until the next sweep. Attach `last_expired_rate` when one exists. Do not send.
+6. Otherwise take the lock. The winner checks the miss budget again, sends one triple, and counts the send when the POST goes out. Waiters share that outcome. Success inserts a Calculation and returns 200. Timeout returns `engine_timeout`. A non-success response returns `engine_error`.
+
+### Cron
+
+Every refresh interval, default 4 minutes:
+
+1. If the breaker is open, send nothing.
+2. Load Combinations with `last_queried_at` inside the relevancy window (default 30 minutes). An empty set sends nothing.
+3. Batch that set into POSTs of at most the batch size (default 36). At today's catalog that is one POST per tick, 360 sends a day, inside the default cron cap of 800.
+4. Before each POST, check the cron Pause action. When it is blocked, stop the tick. Count a send when the POST goes out. Wait up to the cron timeout (default 10 seconds).
+5. Store a Calculation for each price in a successful body.
+6. A failed batch is sent once more. That retry is its own send and counts against the cron cap and the breaker. The sync path does not retry. The HTTP client does not retry on its own.
+
+### Circuit breaker
+
+[Stoplight](https://github.com/bolshakov/stoplight) with Redis as the data store. The Breaker is shared by the cron and the miss path, so both workloads increment the same failure count.
+
+A failed send is a timeout, a connection error, or a non-success HTTP status. Five consecutive failed sends open the light. A successful send resets the count. Cool-off is 5 minutes. While the light is open, neither workload sends, and a short-circuit does not count against Pause. Stoplight's own cool-off transition applies. We do not keep a second counter.
+
+A 2xx that omits a triple we asked for has no designed branch. User input is validated against `combinations` before a sync send, and the cron only sends rows from that table.
+
+### Engine request budgeting
+
+[Pause](https://rubydoc.info/gems/pause/0.5.1) on Redis. `Pause.configure` is a singleton, so the two budgets (Cronjob and Service misses) are two `Pause::Action` classes with different scopes, not two Pause configurations.
+
+Each action has one check: `period_seconds` 86400 and `block_ttl` 86400, and one global identifier. The cap is the token's, not a per-Combination cap. Tripping `max_allowed` blocks that action until `block_ttl` ends. The allowance does not trickle back during the block. Defaults are 800 (cron) and 200 (miss), from the config above.
+
+Increment when a POST is sent, including a timeout or an error response, because the Engine counts requests it receives. A breaker short-circuit sends nothing and increments nothing.
+
+There is no traffic trace in the assignment. The miss cap is what stops a cold crawl from spending the day.
+
+### UTC
+
+All timestamps are UTC. Timezone conversion is left to the client.
+
+### Pricing history
+
+No sampling. The history route returns stored rows newest first, default `limit` 1, maximum 100. Retention is out of scope.
 
 ### Failure handling, idempotency, and retries
 
-(Is there anything more we need to add that wasn't mentioned beforehand?)
+- A fresh Calculation is served even when a later refresh fails.
+- The only automatic retry is the cron's single extra POST of a failed batch. Each of those POSTs counts.
+- Two successful sends for the same Combination insert two Calculations. The newest `calculated_at` inside the window is the one served.
+- `rate_pending` and `engine_unavailable` are the responses that mean this request did not call the Engine. `engine_timeout` and `engine_error` mean it did.
 
-## 10. Security, Privacy, and Compliance (TBD)
+## 10. Security, Privacy, and Compliance
 
-- **Authentication and authorization**: who or what can call each new interface;
-how inbound webhooks or callbacks are verified.
-- **Threat considerations**: injection, tampering, replay, privilege escalation, and
-the mitigation for each that applies.
-- **Audit**: which actions must be auditable and where the audit trail lives.
-- **Compliance**: any regulatory obligation this design satisfies or creates.
+- **Authentication and authorization.** Neither route requires auth in this delivery. Authz can be added later. There are no inbound webhooks.
+- **Engine token.** Read from the environment when the HTTP client is built. Not a literal in source. Hotel, room, and period allowlists come from the seeded `combinations` rows.
+- **Budget abuse.** A client that asks for cold Combinations spends the miss cap, then receives `rate_pending`. It cannot spend the cron cap.
+- **Audit.** `calculations` is the record of prices we accepted. No separate audit log in this delivery.
+- **Compliance.** None identified for this delivery.
 
 ## 12. Testing Strategy (TBD)
 
-> Rationale: describing test cases up front surfaces implementation gaps (e.g. a
-> simulation path that doesn't match production behavior) before code is written,
-> not after.
 
-Unit, integration, and end-to-end coverage by area; specific edge cases (empty
-inputs, duplicates, fallbacks, backward-compatibility of persisted data); and how
-parity between environments or between simulated and real paths will be verified.
+## 16. Decisions
 
-## 16. Open Questions
+Resolved:
 
-- This initial implementation has the Rooms as a enum of three values - SingletonRoom, BooleanTwin, RestfulKing - and all accommodations are the cartesian product of `hotels x rooms`. In the production systems, does `room` represent a room **type**  based on characteristics (e.g. single bed, etc.) instead of a **specific** room on a specific hotel (e.g. `Room 237 of RecursionRetreat`) ?
-- What are the limitations of the Rate Engine batch API ? Specifically,
-  - The max batch size for a single request? 
-    - Confirmed by manual testing that we can query the 36 room combinations in a single request. Worst case we have a page size of 36.
-  - Latency info , if available
-- Can we assume the `rate-api` does not store historical rates? If not, should this Service attempt to keep a **complete** history of rates ? Or would it be acceptable to have some gaps in the price history for a room + hotel + period ? 
-  - And would it be acceptable to leave historical data retention out of scope for this delivery?
-- Are there any majort traffic spikes from users during the day? Or is the 10 thousand requests more or less evenly distributed ?
-- Is there any requirement to use a more robust DB (e.g. Postgres) for this delivery, or would using SQLite be acceptable ?
-- In the case of a `rate-api` outage, should the Pricing service return previously calculated rates (if available) to users ? Or just return them an error?
-- If we obtain new rates before the current 5 minute window expires, can we cut over to the new values immediately, or should we wait the whoie 5 minutes ?
-- Should `GET /api/v1/pricing/history` be exposed on this API, and if so to whom? Section 5.1 describes an internal caller. Public exposure is a product decision. The contract in 8.1 is the same either way.
+- Option B. Gaps in history are acceptable.
+- Publish the newest Calculation immediately. `expires_at` is `calculated_at` plus 5 minutes.
+- Fail the user completely only when nothing is stored and this request cannot obtain a Calculation.
+- Prices live in Postgres. Redis holds Pause, Stoplight, and the miss lock.
+- History route ships without auth. `limit` defaults to 1 and maxes at 100.
+- Retention is out of scope.
+- Two Pause actions, rolling 24h fuse, caps configurable, defaults 800 and 200. Boot fails if they sum past 1,000.
+- Sweep every 4 minutes, configurable. Relevancy is 30 minutes.
+- Miss lock is Redis and is not used by the cron.
+- Sync timeout 2 seconds, cron timeout 10 seconds, one cron retry, no client retry.
+- One shared Stoplight: 5 consecutive failures, 5 minutes of cool-off.
+- `room` is a room type. Seed the 36 Combinations.
 
----
+Deferred:
 
-## 18. Appendix
+- Numeric SLOs (section 6).
+- Observability beyond what we add while writing the code.
+- Testing strategy (section 12).
