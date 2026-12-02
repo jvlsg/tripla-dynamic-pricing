@@ -364,8 +364,10 @@ Four containers. The service and the cron run the same image with different comm
 
 - **Service** serves reads and calls the Engine on a miss.
 - **Cron** owns the sweep. 
-- **Postgres** holds `combinations`, `calculations`, and Solid Queue. Prices are read from `calculations`.
+- **Postgres** holds `combinations`, `calculations`, and Solid Queue. Prices are read from `calculations`. 
+  - While a NoSQL could be interesting given the data's lack of relationality, we'll go with SQL as it is a 1st class citizen on Rails
 - **Redis** holds the two Pause budgets, the Stoplight state, and the miss-path lock. Persistence is on, so a restart keeps today's spend. Redis does not store prices. In this section, "rate" means Engine requests per period.
+  - For now its only goal is coordination of those critical keys and Engine-request rates. As the service grows, we can store the hot list of relevant Combinations here for further optimization.
 
 ### Configuration
 
@@ -450,10 +452,21 @@ No sampling. The history route returns stored rows newest first, default `limit`
 - **Audit.** `calculations` is the record of prices we accepted. No separate audit log in this delivery.
 - **Compliance.** None identified for this delivery.
 
-## 12. Testing Strategy (TBD)
+## 12. Testing Strategy
 
+One Minitest command, run inside the app container: `docker compose exec interview-dev ./bin/rails test`. The suite does not start Puma or `bin/jobs`.
 
-## 16. Decisions
+Unit tests cover one piece and stub the Engine client and Redis. Integration tests invoke the controller or the job in-process. The test database, Redis, and the HTTP client are real. WebMock intercepts the client before the network and is the only gem added for the suite. This run does not call `rate-api`: a live call spends the shared daily budget, and that container cannot be made to time out or fail.
+
+The test database is SQLite at `storage/test.sqlite3`, loaded from `schema.rb`. Migrations stay within types and indexes SQLite and Postgres both accept. Seed rows are not part of `schema.rb`, so the migration and the tests share one catalog list and test setup inserts it. Examples create their own Calculations. No fixture files and no `factory_bot`.
+
+Test and production use different Redis indexes. Setup flushes the test index. The suite runs as one worker so those tests do not share it.
+
+`travel_to` moves `Time.now`. Pause and Stoplight follow that clock. A Redis TTL does not, so the miss lock is observed through its TTL or its blocked state. Tests do not sleep out a window.
+
+The suite covers the behavior specified in this document. Tickets name the examples. A manual pass boots compose, requests a cold Combination from the live Engine, repeats that request to confirm a single send, and runs the job once.
+
+## 16. Decisions / Assumptions
 
 Resolved:
 
@@ -468,10 +481,10 @@ Resolved:
 - Miss lock is Redis and is not used by the cron.
 - Sync timeout 2 seconds, cron timeout 10 seconds, one cron retry, no client retry.
 - One shared Stoplight: 5 consecutive failures, 5 minutes of cool-off.
-- `room` is a room type. Seed the 36 Combinations.
+- `room` is a room type. 
+- In-process Minitest. SQLite and a dedicated Redis index are real. WebMock replaces the Engine. One manual pass hits the live Engine. (section 12)
 
 Deferred:
 
 - Numeric SLOs (section 6).
 - Observability beyond what we add while writing the code.
-- Testing strategy (section 12).
