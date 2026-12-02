@@ -1,0 +1,18 @@
+# 07: Shared breaker on the miss path
+
+**What to build:** One Stoplight, stored in Redis, is shared by every workload that calls the Engine. This ticket wires it on the miss path. The cron will use the same light. A failed send is a timeout, a connection error, or a non-success HTTP status. Five consecutive failed sends open the light. A successful send resets the count. Cool-off is 5 minutes, using Stoplight's own cool-off transition. There is no second counter.
+
+On a valid query the order is: stamp `last_queried_at`, return a fresh Calculation when one exists, then if the light is open return `engine_unavailable` and send nothing, then the miss-cap check, then the lock and send. A fresh Calculation is served while the light is open. `engine_unavailable` is 503, message `The pricing model is temporarily unavailable, so no new rate was requested.` `Retry-After` is the remaining cool-off. `last_expired_rate` follows the same presence rule as `engine_timeout` and `engine_error`. The status and `Retry-After` stay the same whether or not it is present. A short-circuit sends nothing and does not increment the miss Pause action.
+
+`rate_pending` and `engine_unavailable` mean this request did not call the Engine. `engine_timeout` and `engine_error` mean it did. Stoplight follows the application clock. Examples move time with `travel_to` and do not sleep out the cool-off.
+
+**Blocked by:** 06
+
+**Status:** ready-for-agent
+
+- [ ] Five consecutive failed sends open the light. The next miss returns 503 `engine_unavailable` with message `The pricing model is temporarily unavailable, so no new rate was requested.`, and the Engine receives no POST.
+- [ ] `Retry-After` is the remaining cool-off. `last_expired_rate` is included when an older Calculation exists and omitted when none is stored. The status and `Retry-After` do not change with that field. `last_queried_at` is updated.
+- [ ] A fresh Calculation is still returned with 200 while the light is open.
+- [ ] A short-circuit does not increment the miss Pause action.
+- [ ] A successful send resets the failure count. After the cool-off, a miss sends again. Examples move time with `travel_to` and do not sleep out the cool-off.
+- [ ] Timeouts, connection errors, and non-success HTTP statuses all count as failed sends toward the same light.

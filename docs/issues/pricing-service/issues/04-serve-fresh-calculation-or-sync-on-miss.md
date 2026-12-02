@@ -1,0 +1,25 @@
+# 04: Serve a fresh Calculation, or sync and store on a miss
+
+**What to build:** `GET /api/v1/pricing` with `period`, `hotel`, and `room` returns the newest Calculation whose `expires_at` is still in the future, or waits on one synchronous Engine call that stores that Calculation and returns it. Success is 200 with `rate`, `calculated_at`, and `expires_at`. `calculated_at` is when this Service accepts the Engine response, in UTC. The Engine payload has no timestamp. `expires_at` is `calculated_at` plus 5 minutes. A Calculation is fresh only while `expires_at` is strictly after now. A newer successful Calculation is what readers see as soon as it is stored, including while the previous one is still fresh. An unchanged rate string is still a new row. When two fresh rows share `calculated_at`, the later row is the one served.
+
+Validation uses the seeded Combinations. A missing or blank `period`, `hotel`, or `room` returns 400 `missing_parameter` with message `Missing required parameters: period, hotel, and room.` A present value outside the seeded allowlist returns 400 `invalid_parameter`. The message names the rejected field and its allowlist: `Invalid period. Must be one of: Summer, Autumn, Winter, Spring.` Hotel uses `Invalid hotel. Must be one of: FloatingPointResort, GitawayHotel, RecursionRetreat.` Room uses `Invalid room. Must be one of: SingletonRoom, BooleanTwin, RestfulKing.` When more than one field is invalid, the message names period, then hotel, then room. Those 400s do not change `last_queried_at`.
+
+Every valid query sets `last_queried_at` to now, then looks for a fresh Calculation. A fresh one returns 200 and the Engine is not called. A miss sends one triple, using the configured sync timeout, as a single attempt. Success inserts a Calculation and returns the same 200 body. A timeout returns 504 `engine_timeout`, message `The pricing model did not respond in time.` A connection error or a non-success HTTP status returns 502 `engine_error`, message `The pricing model could not calculate a rate for this request.`
+
+`last_expired_rate` is attached to `engine_timeout` and `engine_error` when an older Calculation exists, and omitted (absent, not null) when none is stored. It carries `rate`, `calculated_at`, and `expires_at`, and that `expires_at` is in the past. The HTTP status stays the error status: an expired Calculation is never a 200. `missing_parameter` and `invalid_parameter` omit `last_expired_rate`. Every non-200 body has `error.code`, `error.message`, and `error.request_id`. The message is written by this Service. Two requests receive different request ids.
+
+Pricing behavior is domain behavior the versioned API calls, so a later API version can use the same behavior. The miss lock, the miss cap, and the breaker wrap this send in the following tickets. In this ticket, a miss with no fresh Calculation sends.
+
+**Blocked by:** 02, 03
+
+**Status:** ready-for-agent
+
+- [ ] A request missing any of `period`, `hotel`, or `room`, or sending one of them blank, returns 400 `missing_parameter` with message `Missing required parameters: period, hotel, and room.` and does not change `last_queried_at`.
+- [ ] A present value outside the seeded allowlist returns 400 `invalid_parameter` with the field's allowlist message (`Invalid period. Must be one of: Summer, Autumn, Winter, Spring.`, and the hotel and room messages listing the seeded names). When more than one field is invalid, the message names period, then hotel, then room. `last_queried_at` stays unchanged.
+- [ ] Every valid query sets that Combination's `last_queried_at` to the current UTC time, including a fresh hit and a miss whose Engine call fails.
+- [ ] When a Calculation has `expires_at` strictly after now, the response is 200 with `rate`, `calculated_at`, and `expires_at` for the newest such row, and the Engine receives no POST. A row whose `expires_at` equals now is a miss.
+- [ ] A miss POSTs one triple, using the configured sync timeout, as a single attempt. On success it inserts a Calculation — the rate string as the Engine sent it, `calculated_at` the UTC time this Service accepted the response, `expires_at` five minutes later — and returns that same 200 body.
+- [ ] A second valid request inside the window sends no further POST. A second successful store, including one whose rate string is unchanged, inserts another row, and readers receive the newer `calculated_at` immediately. Tied `calculated_at` values resolve to the later row.
+- [ ] A sync timeout returns 504 `engine_timeout`, `The pricing model did not respond in time.` A connection error or a non-success HTTP status returns 502 `engine_error`, `The pricing model could not calculate a rate for this request.`
+- [ ] `engine_timeout` and `engine_error` include `last_expired_rate` (`rate`, `calculated_at`, `expires_at` in the past) when an older Calculation exists, and omit the field when none is stored. The status stays the error. `missing_parameter` and `invalid_parameter` omit `last_expired_rate`.
+- [ ] Every non-200 body has `error.code`, `error.message`, and `error.request_id`. Two requests receive different request ids.
