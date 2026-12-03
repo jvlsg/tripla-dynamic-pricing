@@ -4,6 +4,49 @@ services:
     ports:
       - "8080:8080"
 
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres #In a real deployment, this would be a secret managed elsewhere
+      POSTGRES_DB: dynamic_pricing_development
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d dynamic_pricing_development"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    # AOF keeps today's Engine-request spend across a restart. protected-mode
+    # is off so the Service on the compose network can reach this container.
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --appendfsync
+      - everysec
+      - --dir
+      - /data
+      - --bind
+      - 0.0.0.0
+      - --protected-mode
+      - "no"
+    volumes:
+      - redis_data:/data
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "-h", "127.0.0.1", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # Pricing Service
   interview-dev:
     build: .
     ports:
@@ -11,6 +54,18 @@ services:
     volumes:
       - .:/rails
     environment:
-      - RATE_API_URL=http://rate-api:8080
+      RATE_API_URL: http://rate-api:8080
+      DATABASE_URL: postgres://postgres:postgres@postgres:5432/dynamic_pricing_development
+      REDIS_URL: redis://redis:6379/0
+      TEST_REDIS_URL: redis://redis:6379/1
     depends_on:
-      - rate-api
+      rate-api:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+volumes:
+  postgres_data:
+  redis_data:

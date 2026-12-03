@@ -20,6 +20,7 @@ RUN apk add --no-cache \
     curl \
     sqlite-dev \
     sqlite \
+    postgresql-dev \
     tzdata
 
 # Install application gems

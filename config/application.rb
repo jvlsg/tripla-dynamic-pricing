@@ -33,8 +33,9 @@ module Interview
     # These settings can be overridden in specific environments using the files
     # in config/environments, which are processed later.
     #
-    # config.time_zone = "Central Time (US & Canada)"
-    # config.eager_load_paths << Rails.root.join("extras")
+    # Timestamps the Service records are UTC. Clients convert for display.
+    config.time_zone = "UTC"
+    config.active_record.default_timezone = :utc
 
     # Only loads a smaller set of middleware suitable for API only apps.
     # Middleware like session, flash, cookies can be added back manually.

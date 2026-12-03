@@ -146,6 +146,9 @@ GEM
       racc (~> 1.4)
     nokogiri (1.18.9-x86_64-linux-musl)
       racc (~> 1.4)
+    pg (1.7.0-aarch64-linux-musl)
+    pg (1.7.0-x86_64-darwin)
+    pg (1.7.0-x86_64-linux-musl)
     pp (0.6.2)
       prettyprint
     prettyprint (0.2.0)
@@ -199,6 +202,10 @@ GEM
     rdoc (6.14.2)
       erb
       psych (>= 4.0.0)
+    redis (5.4.1)
+      redis-client (>= 0.22.0)
+    redis-client (0.31.0)
+      connection_pool
     reline (0.6.2)
       io-console (~> 0.5)
     securerandom (0.4.1)
@@ -226,8 +233,10 @@ DEPENDENCIES
   debug
   httparty
   listen (~> 3.3)
+  pg (~> 1.5)
   puma (>= 5.0)
   rails (~> 7.1.5, >= 7.1.5.2)
+  redis (~> 5.4)
   sqlite3 (>= 1.4)
   tzinfo-data
 

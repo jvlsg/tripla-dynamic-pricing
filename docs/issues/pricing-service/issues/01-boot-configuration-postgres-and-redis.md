@@ -6,11 +6,15 @@ Configuration is read once at boot from the environment. Defaults: cron Pause ca
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] With the documented defaults, the Service boots and uses Postgres and Redis.
-- [ ] Setting a knob in the environment changes the value the Service runs with.
-- [ ] Redis persistence is on, so a restart keeps the keys that record today's Engine-request spend.
-- [ ] The process refuses to boot when the cron cap and the miss cap sum past 1,000.
-- [ ] The test database remains SQLite.
-- [ ] Timestamps the Service records are UTC.
+- [x] With the documented defaults, the Service boots and uses Postgres and Redis.
+- [x] Setting a knob in the environment changes the value the Service runs with.
+- [x] Redis persistence is on, so a restart keeps the keys that record today's Engine-request spend.
+- [x] The process refuses to boot when the cron cap and the miss cap sum past 1,000.
+- [x] The test database remains SQLite.
+- [x] Timestamps the Service records are UTC.
+
+## Comments
+
+Configuration is `Pricing::Settings`, read once in `config/initializers/pricing.rb`. Development and production use Postgres; the suite forces `RAILS_ENV=test` and SQLite. Redis AOF is on, with the data directory on a volume. Boot checks Postgres and Redis outside the suite, and refuses to start when the two pause caps sum to more than 1000.
