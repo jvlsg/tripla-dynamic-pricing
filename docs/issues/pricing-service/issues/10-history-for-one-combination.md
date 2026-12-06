@@ -10,6 +10,8 @@ Errors use the same `error` object (`code`, `message`, `request_id`). This route
 
 This ticket waits on the sweep so history ships after the cron. The route reads Calculations that are already stored and uses the error envelope from the pricing path.
 
+Parameter errors are `Result.failure` values. `period`, `hotel`, and `room` use the same codes and messages as `GET /api/v1/pricing`. `from`, `to`, `limit`, and `cursor` use this ticket's messages. A page of rows is `Result.success`. The controller branches on the `Result` and renders `error.request_id` from the `Failure`. Log the read with `Rails.logger`, including the Combination, `limit`, and whether a cursor was sent. This route does not call the Engine.
+
 **Blocked by:** 09
 
 **Status:** ready-for-agent

@@ -4,7 +4,9 @@
 
 The miss cap and the breaker wrap this path in the following tickets. This ticket collapses concurrent sends into one. Examples observe the lock through its TTL or its blocked state. A Redis TTL does not follow `travel_to`. Examples do not sleep out the window.
 
-**Blocked by:** 04
+The winner records a `Result.success` (the new Calculation) or the `Failure`'s `code` and `message`. A waiter does not reuse that object. The layer that answers the waiter builds a new `Result.failure` with the stored code, the stored message, and the waiting request's `request_id`. Log a joined wait and the shared outcome with `Rails.logger`, including the Combination and the `code`.
+
+**Blocked by:** 04.1
 
 **Status:** ready-for-agent
 

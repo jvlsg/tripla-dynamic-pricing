@@ -6,6 +6,8 @@ On a valid query the order is: stamp `last_queried_at`, return a fresh Calculati
 
 `rate_pending` and `engine_unavailable` mean this request did not call the Engine. `engine_timeout` and `engine_error` mean it did. Stoplight follows the application clock. Examples move time with `travel_to` and do not sleep out the cool-off.
 
+An open breaker is `Result.failure` with `engine_unavailable`, the message above, and this request's `request_id`. The controller renders that `Failure` the same way as the other pricing errors. A send that goes out still branches on the Engine `Result`. Log a short-circuit with `Rails.logger`, including the Combination.
+
 **Blocked by:** 06
 
 **Status:** ready-for-agent

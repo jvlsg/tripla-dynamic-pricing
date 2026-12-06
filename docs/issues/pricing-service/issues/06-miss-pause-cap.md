@@ -8,6 +8,8 @@ On a valid query the order is: stamp `last_queried_at`, return a fresh Calculati
 
 Pause follows the application clock. Examples move time with `travel_to` and do not sleep out the block.
 
+A blocked miss is `Result.failure` with `rate_pending`, the message above, and this request's `request_id`. The controller renders that `Failure` the same way as the other pricing errors. A send that goes out still branches on the Engine `Result` from ticket 04.1. Log a blocked send with `Rails.logger`, including the Combination.
+
 **Blocked by:** 05
 
 **Status:** ready-for-agent

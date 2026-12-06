@@ -6,6 +6,8 @@ One process prepares the database, so the web process and the cron process do no
 
 This ticket waits on the shared breaker so the cron starts after the pricing path is complete. The process itself needs the booted configuration and Postgres.
 
+Log each scheduled run with `Rails.logger` as a message plus fields, including the refresh interval. This ticket does not call the Engine and does not build a pricing `Failure`. The sweep in the next ticket is what branches on `Result`.
+
 **Blocked by:** 07
 
 **Status:** ready-for-agent

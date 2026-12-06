@@ -6,7 +6,7 @@ Tickets in `issues/` are worked one at a time, in numeric order. Each file's `Bl
 
 ## Milestones
 
-1. `GET /api/v1/pricing`, with a synchronous Engine call on a miss — tickets 01–07
+1. `GET /api/v1/pricing`, with a synchronous Engine call on a miss — tickets 01–07, including 04.1
 2. Cron sweep of relevant Combinations — tickets 08–09
 3. `GET /api/v1/pricing/history` — ticket 10
 
@@ -16,10 +16,12 @@ Tickets in `issues/` are worked one at a time, in numeric order. Each file's `Bl
 | --- | --- | --- |
 | 01 | Boot configuration, Postgres, and Redis | None |
 | 02 | Combinations, Calculations, and the test harness | 01 |
-| 03 | Engine client | 01 |
 | 3.1 | Structured logging | None |
-| 04 | Serve a fresh Calculation, or sync and store on a miss | 02, 03 |
-| 05 | Miss-path lock | 04 |
+| 3.2 | Result | None |
+| 03 | Engine client | 01, 3.1, 3.2 |
+| 04 | Serve a fresh Calculation | 02, 03, 3.1, 3.2 |
+| 04.1 | Sync and store on a miss | 04 |
+| 05 | Miss-path lock | 04.1 |
 | 06 | Miss Pause cap | 05 |
 | 07 | Shared breaker on the miss path | 06 |
 | 08 | Cron process and schedule | 07 |

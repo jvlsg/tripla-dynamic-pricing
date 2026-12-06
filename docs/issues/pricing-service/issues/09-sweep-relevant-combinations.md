@@ -16,6 +16,8 @@ Pause and Stoplight follow the application clock. Examples move time with `trave
 
 One manual pass, outside the suite, boots the stack, requests a cold Combination from the live Engine, repeats that request to confirm a single send, and runs the job once. A live call spends the shared daily budget.
 
+Each POST uses the Engine client's `Result` with `request_id: nil`. Branch on that `Result` per batch: success stores the Calculations, and a `Failure` counts toward the shared breaker and may be retried once. Log the tick with `Rails.logger`: the relevant count, whether the breaker or the cron cap stopped the tick, and each batch's `code` when it failed. The client still logs the Engine HTTP status.
+
 **Blocked by:** 08
 
 **Status:** ready-for-agent
