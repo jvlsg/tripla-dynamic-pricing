@@ -194,6 +194,10 @@ GEM
     rails-html-sanitizer (1.6.2)
       loofah (~> 2.21)
       nokogiri (>= 1.15.7, != 1.16.7, != 1.16.6, != 1.16.5, != 1.16.4, != 1.16.3, != 1.16.2, != 1.16.1, != 1.16.0.rc1, != 1.16.0)
+    rails_semantic_logger (4.20.0)
+      rack
+      railties (>= 5.1)
+      semantic_logger (~> 4.16)
     railties (7.1.5.2)
       actionpack (= 7.1.5.2)
       activesupport (= 7.1.5.2)
@@ -217,6 +221,8 @@ GEM
       io-console (~> 0.5)
     rexml (3.4.4)
     securerandom (0.4.1)
+    semantic_logger (4.18.0)
+      concurrent-ruby (~> 1.0)
     sqlite3 (2.7.3-aarch64-linux-musl)
     sqlite3 (2.7.3-x86_64-darwin)
     sqlite3 (2.7.3-x86_64-linux-musl)
@@ -248,6 +254,7 @@ DEPENDENCIES
   pg (~> 1.5)
   puma (>= 5.0)
   rails (~> 7.1.5, >= 7.1.5.2)
+  rails_semantic_logger (~> 4.20)
   redis (~> 5.4)
   sqlite3 (>= 1.4)
   tzinfo-data

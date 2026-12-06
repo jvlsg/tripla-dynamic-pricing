@@ -41,10 +41,10 @@ Rails.application.configure do
   # Force all access to the app over SSL, use Strict-Transport-Security, and use secure cookies.
   config.force_ssl = true
 
-  # Log to STDOUT by default
-  config.logger = ActiveSupport::Logger.new(STDOUT)
-    .tap  { |logger| logger.formatter = ::Logger::Formatter.new }
-    .then { |logger| ActiveSupport::TaggedLogging.new(logger) }
+  # One JSON object per line, on STDOUT and in the environment log file.
+  $stdout.sync = true
+  config.rails_semantic_logger.format = :json
+  config.semantic_logger.add_appender(io: $stdout, formatter: :json)
 
   # Prepend all log lines with the following tags.
   config.log_tags = [ :request_id ]

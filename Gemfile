@@ -14,6 +14,9 @@ gem "redis", "~> 5.4"
 # Use the Puma web server [https://github.com/puma/puma]
 gem "puma", ">= 5.0"
 
+# Replaces Rails.logger. 5.x needs Rails 7.2; this app is 7.1.
+gem "rails_semantic_logger", "~> 4.20"
+
 # Use Redis adapter to run Action Cable in production
 # gem "redis", ">= 4.0.1"
 
