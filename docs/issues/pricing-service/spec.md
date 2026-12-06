@@ -17,6 +17,7 @@ Tickets in `issues/` are worked one at a time, in numeric order. Each file's `Bl
 | 01 | Boot configuration, Postgres, and Redis | None |
 | 02 | Combinations, Calculations, and the test harness | 01 |
 | 03 | Engine client | 01 |
+| 3.1 | Structured logging | None |
 | 04 | Serve a fresh Calculation, or sync and store on a miss | 02, 03 |
 | 05 | Miss-path lock | 04 |
 | 06 | Miss Pause cap | 05 |
