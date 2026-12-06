@@ -6,9 +6,13 @@ class CatalogClient
     @rows = rows
   end
 
-  # An error message when the triple is not in the catalog, otherwise nil.
-  def validate(period:, hotel:, room:)
-    invalid_period(period) || invalid_hotel_or_room(hotel:, room:)
+  # Success when the triple is in the catalog. An allowlist miss is an
+  # invalid_parameter Failure carrying this request's id.
+  def validate(period:, hotel:, room:, request_id:)
+    message = rejection_message(period:, hotel:, room:)
+    return Result.success(true) if message.nil?
+
+    Result.failure(code: "invalid_parameter", message:, request_id:)
   end
 
   private
@@ -29,17 +33,33 @@ class CatalogClient
     @rows.map { |row| row[key] }.uniq
   end
 
+  # Period, then hotel, then room, so a triple that misses more than one
+  # allowlist names the fields in that order.
+  def rejection_message(period:, hotel:, room:)
+    [
+      invalid_period(period),
+      invalid_hotel(hotel),
+      invalid_room(room)
+    ].compact.join(" ").presence
+  end
+
   def invalid_period(period)
     return if periods.include?(period)
 
-    "Invalid period. Must be one of: #{periods.join(', ')}"
+    "Invalid period. Must be one of: #{periods.join(', ')}."
   end
 
-  # Hotels and rooms can change, so the message does not list the current values.
-  def invalid_hotel_or_room(hotel:, room:)
-    return "Invalid hotel." unless hotels.include?(hotel)
-    return "Invalid room." unless rooms.include?(room)
+  # Hotels and rooms can grow past the seeded list, so the message does not
+  # name the current values.
+  def invalid_hotel(hotel)
+    return if hotels.include?(hotel)
 
-    nil
+    "Invalid hotel."
+  end
+
+  def invalid_room(room)
+    return if rooms.include?(room)
+
+    "Invalid room."
   end
 end
