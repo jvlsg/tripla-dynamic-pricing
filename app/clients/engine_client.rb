@@ -1,25 +1,34 @@
 # POSTs combinations to the Engine. The base URL and token are read when the
 # client is built. The caller chooses the timeout in seconds. Each call is one POST.
+#
+# A finished call is the shared Result. One combination yields that rate string.
+# Several yield the rates. A timeout or a transport failure is a Failure; the
+# HTTP status stays in the log, not on that object.
 class EngineClient
   Rate = Data.define(:period, :hotel, :room, :rate)
 
-  # Roughly analogous to a Kotlin Data class. But this is immutable.
-  class Result
-    attr_reader :rates, :code, :error
+  MESSAGES = {
+    "engine_timeout" => "The pricing model did not respond in time.",
+    "engine_error" => "The pricing model could not calculate a rate for this request."
+  }.freeze
 
-    def initialize(rates:, code:, error: nil)
-      @rates = rates
-      @code = code
-      @error = error
-    end
+  # Timeouts are a late or absent response. Everything else that never yields
+  # an HTTP status is a connection failure.
+  TIMEOUTS = [Timeout::Error, Errno::ETIMEDOUT].freeze
+  CONNECTION_ERRORS = [
+    SocketError,
+    EOFError,
+    Errno::ECONNREFUSED,
+    Errno::ECONNRESET,
+    Errno::EHOSTUNREACH,
+    Errno::ENETUNREACH,
+    Errno::EPIPE,
+    Errno::ECONNABORTED,
+    OpenSSL::SSL::SSLError
+  ].freeze
 
-    def success?
-      error.nil?
-    end
-
-    def rate_for(period:, hotel:, room:)
-      rates.find { |entry| entry.period == period && entry.hotel == hotel && entry.room == room }&.rate
-    end
+  def self.failure(code, request_id)
+    ::Result.failure(code: code, message: MESSAGES.fetch(code), request_id: request_id)
   end
 
   def initialize(base_url: ENV["RATE_API_URL"], token: ENV["RATE_API_TOKEN"])
@@ -27,13 +36,22 @@ class EngineClient
     @token = required(token, "RATE_API_TOKEN")
   end
 
-  def fetch(combinations, timeout_seconds:)
-    #Builds the attributes for the Engine request
+  def fetch(combinations, timeout_seconds:, request_id: nil)
     attributes = build_engine_attributes_for(combinations)
     raise ArgumentError, "at least one combination is required" if attributes.empty?
 
     response = post(attributes, timeout_seconds)
-    build_result(response)
+    log_response(response, request_id)
+    build_result(response, request_id, single: attributes.one?)
+  rescue *TIMEOUTS => error
+    log_transport("engine timeout", error, request_id)
+    self.class.failure("engine_timeout", request_id)
+  rescue *CONNECTION_ERRORS => error
+    log_transport("engine connection failed", error, request_id)
+    self.class.failure("engine_error", request_id)
+  rescue JSON::ParserError => error
+    log_transport("engine response unreadable", error, request_id)
+    self.class.failure("engine_error", request_id)
   end
 
   private
@@ -89,17 +107,17 @@ class EngineClient
     value
   end
 
-  def build_result(response)
-    unless response.success?
-      return Result.new(rates: [], code: response.code.to_i, error: error_message(response))
-    end
+  def build_result(response, request_id, single:)
+    return self.class.failure("engine_error", request_id) unless response.success?
 
     body = response.parsed_response
-    unless body.is_a?(Hash) && body["rates"].is_a?(Array)
-      return Result.new(rates: [], code: response.code.to_i, error: "Engine response did not include rates")
-    end
+    return self.class.failure("engine_error", request_id) unless body.is_a?(Hash) && body["rates"].is_a?(Array)
 
-    Result.new(rates: rates_from(body["rates"]), code: response.code.to_i)
+    rates = rates_from(body["rates"])
+    return ::Result.success(rates) unless single
+    return self.class.failure("engine_error", request_id) unless rates.one?
+
+    ::Result.success(rates.first.rate)
   end
 
   def rates_from(entries)
@@ -113,10 +131,20 @@ class EngineClient
     end
   end
 
-  def error_message(response)
-    body = response.parsed_response
-    message = body["error"] if body.is_a?(Hash)
-    message = body if message.nil? && body.is_a?(String)
-    message.to_s.strip.empty? ? "Engine request failed (#{response.code})" : message
+  # One line per response. The status and reason phrase are the signal; the body is not.
+  def log_response(response, request_id)
+    fields = { http_status: response.code.to_i, reason: response.message.to_s }
+    fields[:request_id] = request_id if request_id
+    if response.success?
+      Rails.logger.info("engine response", **fields)
+    else
+      Rails.logger.warn("engine response", **fields)
+    end
+  end
+
+  def log_transport(message, error, request_id)
+    fields = { error_class: error.class.name }
+    fields[:request_id] = request_id if request_id
+    Rails.logger.warn(message, **fields)
   end
 end
