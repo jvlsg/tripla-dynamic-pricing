@@ -1,8 +1,4 @@
 class Api::V1::PricingController < ApplicationController
-  VALID_PERIODS = Combination::PERIODS
-  VALID_HOTELS = Combination::HOTELS
-  VALID_ROOMS = Combination::ROOMS
-
   before_action :validate_params
 
   def index
@@ -22,22 +18,13 @@ class Api::V1::PricingController < ApplicationController
   private
 
   def validate_params
-    # Validate required parameters
     unless params[:period].present? && params[:hotel].present? && params[:room].present?
       return render json: { error: "Missing required parameters: period, hotel, room" }, status: :bad_request
     end
 
-    # Validate parameter values
-    unless VALID_PERIODS.include?(params[:period])
-      return render json: { error: "Invalid period. Must be one of: #{VALID_PERIODS.join(', ')}" }, status: :bad_request
-    end
+    message = CatalogClient.new.validate(period: params[:period], hotel: params[:hotel], room: params[:room])
+    return if message.nil?
 
-    unless VALID_HOTELS.include?(params[:hotel])
-      return render json: { error: "Invalid hotel. Must be one of: #{VALID_HOTELS.join(', ')}" }, status: :bad_request
-    end
-
-    unless VALID_ROOMS.include?(params[:room])
-      return render json: { error: "Invalid room. Must be one of: #{VALID_ROOMS.join(', ')}" }, status: :bad_request
-    end
+    render json: { error: message }, status: :bad_request
   end
 end
