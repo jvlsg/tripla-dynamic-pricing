@@ -2,13 +2,19 @@ ENV["RAILS_ENV"] = "test"
 require_relative "../config/environment"
 require "rails/test_help"
 require "minitest/mock"
+require "webmock/minitest"
+
+# The suite never calls the live Engine. WebMock is the HTTP interceptor.
+WebMock.disable_net_connect!
 
 class ActiveSupport::TestCase
-  # Run tests in parallel with specified workers
+  # One worker so examples do not share the test Redis index.
+  # Rails replaces the count above when PARALLEL_WORKERS is set.
+  ENV["PARALLEL_WORKERS"] = "1"
   parallelize(workers: 1)
 
-  # Setup all fixtures in test/fixtures/*.yml for all tests in alphabetical order.
-  fixtures :all
-
-  # Add more helper methods to be used by all tests here...
+  setup do
+    Combination::Catalog.seed!
+    Rails.application.config.x.redis.flushdb
+  end
 end

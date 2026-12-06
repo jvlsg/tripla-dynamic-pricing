@@ -12,10 +12,14 @@ The suite's harness inserts that catalog during setup, flushes the test Redis in
 
 **Blocked by:** 01
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] Setup inserts the 36 Combinations from the shared catalog list. Running seed again leaves those 36 rows, and the schema dump does not contain them.
-- [ ] A new Combination starts with `last_queried_at` null. A second row with the same hotel, room, and period is rejected.
-- [ ] A Calculation stores the rate string, `calculated_at`, and `expires_at` equal to `calculated_at` plus 5 minutes, and rows are indexed by combination and `calculated_at`.
-- [ ] Migrations apply on both SQLite and Postgres.
-- [ ] Test setup flushes the test Redis index, the suite runs as one worker, and WebMock is the HTTP interceptor. The suite adds no other test-only dependency.
+- [x] Setup inserts the 36 Combinations from the shared catalog list. Running seed again leaves those 36 rows, and the schema dump does not contain them.
+- [x] A new Combination starts with `last_queried_at` null. A second row with the same hotel, room, and period is rejected.
+- [x] A Calculation stores the rate string, `calculated_at`, and `expires_at` equal to `calculated_at` plus 5 minutes, and rows are indexed by combination and `calculated_at`.
+- [x] Migrations apply on both SQLite and Postgres.
+- [x] Test setup flushes the test Redis index, the suite runs as one worker, and WebMock is the HTTP interceptor. The suite adds no other test-only dependency.
+
+## Comments
+
+The 36 triples live in `Combination::Catalog`. `db/seeds.rb` and test setup both insert that list, and seeding again leaves the existing 36 rows alone. `schema.rb` has the tables and indexes only. A `Calculation` keeps `rate` as a string and sets `expires_at` to `calculated_at` plus 5 minutes; the current rate is the newest row still inside that window. The suite flushes Redis index 1, runs as one worker, and adds WebMock as its only test-only gem. The migration example applies the same migration on a fresh SQLite file and a throwaway Postgres database.
