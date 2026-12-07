@@ -46,9 +46,29 @@ services:
       timeout: 5s
       retries: 10
 
-  # Pricing Service
+  # One process prepares Postgres so the web and cron processes do not race.
+  migrate:
+    build: .
+    command: ["./bin/rails", "db:prepare"]
+    volumes:
+      - .:/rails
+    environment:
+      RATE_API_URL: http://rate-api:8080
+      RATE_API_TOKEN: 04aa6f42aa03f220c2ae9a276cd68c62
+      DATABASE_URL: postgres://postgres:postgres@postgres:5432/dynamic_pricing_development
+      REDIS_URL: redis://redis:6379/0
+      TEST_REDIS_URL: redis://redis:6379/1
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: "no"
+
+  # Pricing Service (web). Does not run the schedule.
   interview-dev:
     build: .
+    command: ["./bin/rails", "server", "-b", "0.0.0.0"]
     ports:
       - "3000:3000"
     volumes:
@@ -60,12 +80,35 @@ services:
       REDIS_URL: redis://redis:6379/0
       TEST_REDIS_URL: redis://redis:6379/1
     depends_on:
+      migrate:
+        condition: service_completed_successfully
       rate-api:
         condition: service_started
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
+
+  # Cron process: same image, jobs command, one replica. Owns the sweep schedule.
+  interview-cron:
+    build: .
+    command: ["./bin/jobs"]
+    volumes:
+      - .:/rails
+    environment:
+      RATE_API_URL: http://rate-api:8080
+      RATE_API_TOKEN: 04aa6f42aa03f220c2ae9a276cd68c62
+      DATABASE_URL: postgres://postgres:postgres@postgres:5432/dynamic_pricing_development
+      REDIS_URL: redis://redis:6379/0
+      TEST_REDIS_URL: redis://redis:6379/1
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
 
 volumes:
   postgres_data:

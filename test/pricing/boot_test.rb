@@ -36,6 +36,23 @@ class Pricing::BootTest < ActiveSupport::TestCase
     )
   end
 
+  test "compose runs one migrate process, a web server, and a separate cron jobs process" do
+    services = YAML.safe_load_file(Rails.root.join("docker-compose.yml")).fetch("services")
+
+    assert_equal ["./bin/rails", "db:prepare"], services.fetch("migrate").fetch("command")
+    assert_equal ["./bin/rails", "server", "-b", "0.0.0.0"], services.fetch("interview-dev").fetch("command")
+    assert_equal ["./bin/jobs"], services.fetch("interview-cron").fetch("command")
+    assert_equal(
+      { "migrate" => { "condition" => "service_completed_successfully" } },
+      services.fetch("interview-dev").fetch("depends_on").slice("migrate")
+    )
+    assert_equal(
+      { "migrate" => { "condition" => "service_completed_successfully" } },
+      services.fetch("interview-cron").fetch("depends_on").slice("migrate")
+    )
+  end
+
+
   test "test redis is a different index from the service" do
     {
       ["test", {}] => "redis://localhost:6379/1",

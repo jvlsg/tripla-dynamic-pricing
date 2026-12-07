@@ -27,6 +27,8 @@ RUN apk add --no-cache \
 COPY Gemfile Gemfile.lock /rails/
 RUN bundle install --gemfile=/rails/Gemfile
 
-# Start the server by default, this can be overwritten at runtime
+# Start the server by default, this can be overwritten at runtime.
+# Database preparation is left to one compose process (migrate), not this CMD.
 EXPOSE 3000
-CMD ["sh", "-c", "./bin/rails db:prepare && ./bin/rails server -b 0.0.0.0"]
+ENTRYPOINT ["./bin/docker-entrypoint"]
+CMD ["./bin/rails", "server", "-b", "0.0.0.0"]
