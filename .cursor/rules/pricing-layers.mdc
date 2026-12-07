@@ -1,0 +1,40 @@
+---
+description: "Pricing HTTP stays in Api::V1::PricingController; PricingService owns DB, engine, Redis lock, and rate limiting, and tests stay on that cut"
+alwaysApply: true
+---
+
+# Pricing layer separation
+
+`Api::V1::PricingController` (`app/controllers/api/v1/pricing_controller.rb`) is the HTTP layer only. Read params, call `PricingService`, map `Result` codes to HTTP status, shape the JSON body, and set `Retry-After`. The controller does not query the database, call the engine, take Redis locks, or apply rate limits.
+
+`PricingService` (`app/services/pricing_service.rb`) owns business logic: DB queries, the catalog validation outcome, engine client calls, the Redis miss lock, and rate limiting.
+
+`last_expired_rate` is a public `PricingService` method. It returns the newest expired `Calculation` for the query's combination, or nil. The controller decides which error codes attach it (`EXPIRED_RATE_CODES`: `rate_pending`, `engine_timeout`, `engine_error`) and formats it onto the HTTP body. It is not a field on `Result`. Parameter errors never include it.
+
+Tests follow the same cut and must not overlap.
+
+- Controller tests stub `PricingService` and assert status, JSON, and headers.
+- Service tests inject engine, limiter, and lock doubles and assert business outcomes: queries, stamps, engine calls, rate limiting, and `last_expired_rate`.
+- Do not WebMock the engine or drive the rate limiter from a controller test.
+- Do not assert HTTP status from a service test.
+
+```ruby
+# ❌ BAD — controller test drives the engine
+stub_request(:post, "http://rate-api.test/pricing")
+
+# ✅ GOOD — controller stubs the service and asserts the HTTP response
+service = Object.new
+service.define_singleton_method(:call) do
+  Result.failure(code: "rate_pending", message: "queued", request_id: "req")
+end
+service.define_singleton_method(:last_expired_rate) { calculation }
+PricingService.stub(:new, service) { get api_v1_pricing_url, params: query }
+assert_response :service_unavailable
+assert response.headers["Retry-After"]
+assert_equal "15000", JSON.parse(response.body).dig("last_expired_rate", "rate")
+
+# service test: injected doubles and the business outcome
+pricing = PricingService.new(**query, request_id: "req", engine: engine, rate_limiter: limiter)
+assert_equal "engine_timeout", pricing.call.code
+refute_nil pricing.last_expired_rate
+```

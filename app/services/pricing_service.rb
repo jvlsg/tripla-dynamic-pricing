@@ -40,6 +40,17 @@ class PricingService
     fetch_from_engine(combination)
   end
 
+  # Newest stored Calculation that is no longer current. Nil when none is stored.
+  def last_expired_rate
+    combination = Combination.find_by(period: @period, hotel: @hotel, room: @room)
+    return if combination.nil?
+
+    combination.calculations
+      .where(expires_at: ..Time.current)
+      .order(calculated_at: :desc, id: :desc)
+      .first
+  end
+
   private
 
   def missing?

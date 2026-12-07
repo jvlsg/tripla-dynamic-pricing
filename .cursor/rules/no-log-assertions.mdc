@@ -1,0 +1,18 @@
+---
+description: "Tests should never assert on logging. Do not stub Rails.logger to prove behavior; only the log-formatter test may read log output."
+alwaysApply: true
+---
+
+# Tests should never assert on logging
+
+Tests should never assert on logging. Logger calls are not representative of code correctness. Do not stub or expect `Rails.logger` or `SemanticLogger` to prove that pricing or other application behavior happened. Assert the outcome the caller observes: the `Result`, the stored row, the HTTP status, the JSON body, or a header.
+
+`test/pricing/structured_logging_test.rb` has a different subject: the log formatter itself (one JSON line from a log call). Keep that test. This rule does not mean delete it. Application and pricing tests must not use log output as proof of business behavior.
+
+```ruby
+# ❌ BAD — log output standing in for a stored rate
+assert_match(/priced/, log_io.string)
+
+# ✅ GOOD — assert the rate; formatter checks stay in structured_logging_test.rb
+assert_equal 15_000, result.value.rate
+```
