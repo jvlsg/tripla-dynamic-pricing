@@ -2,7 +2,7 @@
 # A valid query with nothing current sends one triple and stores the rate.
 # Concurrent misses for one Combination share one Redis lock.
 class PricingService
-  def initialize(period:, hotel:, room:, request_id:, catalog: CatalogClient.new, engine: nil, calculation_miss_lock: CalculationMissLock.new)
+  def initialize(period:, hotel:, room:, request_id:, catalog: CatalogClient.new, engine: EngineClient.new, calculation_miss_lock: CalculationMissLock.new)
     @period = period
     @hotel = hotel
     @room = room
@@ -57,7 +57,7 @@ class PricingService
     current = combination.current_calculation(Time.current)
     return Result.success(current) if current
 
-    result = engine.fetch(
+    result = @engine.fetch(
       { period: @period, hotel: @hotel, room: @room },
       timeout_seconds: Pricing::Settings.current.sync_timeout_seconds,
       request_id: @request_id
@@ -78,10 +78,6 @@ class PricingService
 
   def engine_error
     EngineClient.failure("engine_error", @request_id)
-  end
-
-  def engine
-    @engine ||= EngineClient.new
   end
 
   def complete(result)
