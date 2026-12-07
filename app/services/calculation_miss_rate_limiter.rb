@@ -6,8 +6,8 @@ class CalculationMissRateLimiter < Pause::Action
   BLOCK_TTL = 86_400
 
   # scope is this action's Redis key namespace. Pause has one configuration
-  # for the process, so the cron budget will be a second action with its own
-  # scope rather than a second Pause.configure.
+  # for the process; the cron budget is CalculationCronRateLimiter with its
+  # own scope rather than a second Pause.configure.
   scope "miss"
 
   # period_seconds is the window those sends are counted over: 24h.
