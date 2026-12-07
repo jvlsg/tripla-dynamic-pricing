@@ -29,6 +29,27 @@ class Api::V1::PricingController < ApplicationController
     end
   end
 
+  # Stored Calculations for one Combination. No Engine call, no last_expired_rate.
+  def history
+    service = PricingHistoryService.new(
+      period: params[:period],
+      hotel: params[:hotel],
+      room: params[:room],
+      from: params[:from],
+      to: params[:to],
+      limit: params[:limit],
+      cursor: params[:cursor],
+      request_id: request.request_id
+    )
+    result = service.call
+
+    if result.success?
+      render json: history_body(result.value)
+    else
+      render json: history_error_body(result), status: STATUS_BY_CODE.fetch(result.code)
+    end
+  end
+
   private
 
   # rate_pending waits for the next sweep. engine_unavailable waits out the
@@ -52,6 +73,21 @@ class Api::V1::PricingController < ApplicationController
     }
   end
 
+  def history_body(page)
+    body = {
+      calculations: page.calculations.map { |calculation| history_row(calculation) }
+    }
+    body[:next_cursor] = page.next_cursor if page.next_cursor
+    body
+  end
+
+  def history_row(calculation)
+    {
+      rate: calculation.rate.to_s,
+      calculated_at: UtcTimestamp.format(calculation.calculated_at)
+    }
+  end
+
   def error_body(failure, service)
     body = {
       error: {
@@ -66,5 +102,16 @@ class Api::V1::PricingController < ApplicationController
       body[:last_expired_rate] = calculation_body(calculation) if calculation
     end
     body
+  end
+
+  # History never attaches last_expired_rate.
+  def history_error_body(failure)
+    {
+      error: {
+        code: failure.code,
+        message: failure.message,
+        request_id: failure.request_id
+      }
+    }
   end
 end
