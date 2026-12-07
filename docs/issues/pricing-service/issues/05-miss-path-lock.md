@@ -8,10 +8,14 @@ The winner records a `Result.success` (the new Calculation) or the `Failure`'s `
 
 **Blocked by:** 04.1
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] Two overlapping misses for one Combination produce one Engine POST and the same response.
-- [ ] A waiter that reaches the sync timeout receives `engine_timeout` and does not send its own POST.
-- [ ] The lock expires after 2 seconds. Examples observe that through the key's TTL or its blocked state, and do not sleep out the window.
-- [ ] Two Combinations can miss at the same time, and each sends once.
-- [ ] A request that finds a fresh Calculation does not take the lock.
+- [x] Two overlapping misses for one Combination produce one Engine POST and the same response.
+- [x] A waiter that reaches the sync timeout receives `engine_timeout` and does not send its own POST.
+- [x] The lock expires after 2 seconds. Examples observe that through the key's TTL or its blocked state, and do not sleep out the window.
+- [x] Two Combinations can miss at the same time, and each sends once.
+- [x] A request that finds a fresh Calculation does not take the lock.
+
+## Comments
+
+Concurrent sync misses for one Combination share a Redis lock keyed by that Combination, with a TTL of the sync timeout (2 seconds). The winner sends one POST and records the outcome: the new Calculation's id, or the failure `code` and `message`. A waiter builds a new `Result` from that record — a success reloads the Calculation, a failure uses the stored code and message with the waiting request's `request_id` — or gets `engine_timeout` if the sync timeout passes first, and does not send. The winner releases the lock when it finishes; the TTL is what clears a crashed winner. A fresh Calculation returns before the lock is taken. A joined wait is `Rails.logger.info("joined pricing miss", period:, hotel:, room:, code:)` when the shared outcome is a failure.

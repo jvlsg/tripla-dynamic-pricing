@@ -1,13 +1,15 @@
 # Decides the current Calculation for one pricing query.
 # A valid query with nothing current sends one triple and stores the rate.
+# Concurrent misses for one Combination share one Redis lock.
 class PricingService
-  def initialize(period:, hotel:, room:, request_id:, catalog: CatalogClient.new, engine: nil)
+  def initialize(period:, hotel:, room:, request_id:, catalog: CatalogClient.new, engine: nil, calculation_miss_lock: CalculationMissLock.new)
     @period = period
     @hotel = hotel
     @room = room
     @request_id = request_id
     @catalog = catalog
     @engine = engine
+    @calculation_miss_lock = calculation_miss_lock
   end
 
   # Failure for a bad query or a failed send. Success holds the Calculation
@@ -42,9 +44,19 @@ class PricingService
     )
   end
 
-  # The stamp above is left in place when this send fails. One attempt, sync timeout.
-  # The request is one triple, so a success value is that combination's rate.
+  # The stamp above is left in place when this send fails.
+  # The winner sends once. Waiters already blocked on this Combination share that outcome.
   def fetch_from_engine(combination)
+    @calculation_miss_lock.try_acquire(combination, request_id: @request_id) do
+      fetch_and_store(combination)
+    end
+  end
+
+  # A Calculation stored since the freshness read is served without a second POST.
+  def fetch_and_store(combination)
+    current = combination.current_calculation(Time.current)
+    return Result.success(current) if current
+
     result = engine.fetch(
       { period: @period, hotel: @hotel, room: @room },
       timeout_seconds: Pricing::Settings.current.sync_timeout_seconds,
