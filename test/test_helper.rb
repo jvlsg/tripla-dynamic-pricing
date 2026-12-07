@@ -17,4 +17,14 @@ class ActiveSupport::TestCase
     Combination::Catalog.seed!
     Rails.application.config.x.redis.flushdb
   end
+
+  def with_rate_limit(limiter, max_allowed)
+    original = limiter.checks.dup
+    limiter.checks = [
+      Pause::PeriodCheck.new(limiter::PERIOD_SECONDS, max_allowed, limiter::BLOCK_TTL)
+    ]
+    yield
+  ensure
+    limiter.checks = original
+  end
 end

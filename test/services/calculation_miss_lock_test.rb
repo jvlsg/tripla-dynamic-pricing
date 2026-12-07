@@ -98,11 +98,19 @@ class CalculationMissLockTest < ActiveSupport::TestCase
     combination.calculations.create!(rate: 15_000, calculated_at: Time.current)
     engine = Object.new
     engine.define_singleton_method(:fetch) { raise "engine was called" }
+    events = []
+    limiter = Object.new
+    limiter.define_singleton_method(:rate_limited?) do
+      events << :check
+      false
+    end
+    limiter.define_singleton_method(:record_send) { events << :record }
 
-    result = PricingService.new(**SUMMER, request_id: "req", engine: engine).call
+    result = PricingService.new(**SUMMER, request_id: "req", engine: engine, rate_limiter: limiter).call
 
     assert result.success?
     assert_equal 15_000, result.value.rate
+    assert_empty events
     refute redis.exists?(CalculationMissLock.key_for(combination))
   end
 

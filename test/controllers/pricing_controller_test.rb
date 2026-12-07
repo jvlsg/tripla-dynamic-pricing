@@ -2,6 +2,8 @@ require "test_helper"
 
 class Api::V1::PricingControllerTest < ActionDispatch::IntegrationTest
   SUMMER = { period: "Summer", hotel: "FloatingPointResort", room: "SingletonRoom" }.freeze
+  AUTUMN = { period: "Autumn", hotel: "FloatingPointResort", room: "SingletonRoom" }.freeze
+  WINTER = { period: "Winter", hotel: "GitawayHotel", room: "BooleanTwin" }.freeze
   ENGINE = "http://rate-api.test/pricing"
 
   setup do
@@ -139,5 +141,106 @@ class Api::V1::PricingControllerTest < ActionDispatch::IntegrationTest
     )
     assert_equal now, combination.reload.last_queried_at
     assert_requested :post, ENGINE, times: 1
+  end
+
+  test "a spent miss cap returns rate_pending and still serves a fresh calculation" do
+    with_rate_limit(CalculationMissRateLimiter, 2) do
+      now = Time.utc(2026, 11, 29, 9, 0, 0)
+      stub_request(:post, ENGINE).to_timeout
+
+      travel_to(now) do
+        get api_v1_pricing_url, params: SUMMER.merge(hotel: " ")
+        assert_response :bad_request
+        assert_not_requested :post, /pricing/
+
+        get api_v1_pricing_url, params: SUMMER
+        assert_response :gateway_timeout
+        assert_requested :post, ENGINE, times: 1
+
+        WebMock.reset!
+        stub_request(:post, ENGINE).to_return(status: 503, body: "down")
+        get api_v1_pricing_url, params: SUMMER
+        assert_response :bad_gateway
+        assert_requested :post, ENGINE, times: 1
+      end
+
+      WebMock.reset!
+      autumn = Combination.find_by!(AUTUMN)
+      expired = autumn.calculations.create!(rate: 14_000, calculated_at: now - 10.minutes)
+      interval = Pricing::Settings.current.refresh_interval_seconds
+
+      travel_to(now) do
+        get api_v1_pricing_url, params: AUTUMN
+        assert_response :service_unavailable
+        with_rate = JSON.parse(response.body)
+        retry_after = response.get_header("Retry-After").to_i
+
+        get api_v1_pricing_url, params: WINTER
+        assert_response :service_unavailable
+        without_rate = JSON.parse(response.body)
+
+        assert_equal(
+          ["rate_pending", "No current rate for this room yet. It is queued for the next refresh."],
+          with_rate["error"].values_at("code", "message")
+        )
+        assert_equal with_rate["error"].values_at("code", "message"), without_rate["error"].values_at("code", "message")
+        refute_equal with_rate["error"]["request_id"], without_rate["error"]["request_id"]
+        assert_equal retry_after, response.get_header("Retry-After").to_i
+        assert_operator retry_after, :>, 0
+        assert_operator retry_after, :<=, interval
+        assert_equal(
+          {
+            "rate" => "14000",
+            "calculated_at" => expired.reload.calculated_at.utc.iso8601,
+            "expires_at" => expired.expires_at.utc.iso8601
+          },
+          with_rate["last_expired_rate"]
+        )
+        refute without_rate.key?("last_expired_rate")
+        assert_equal [now, now], [autumn.reload.last_queried_at, Combination.find_by!(WINTER).last_queried_at]
+
+        current = Combination.find_by!(SUMMER).calculations.create!(rate: 15_000, calculated_at: now - 1.minute)
+        get api_v1_pricing_url, params: SUMMER
+        assert_response :ok
+        assert_equal current.rate.to_s, JSON.parse(response.body).fetch("rate")
+        assert_not_requested :post, /pricing/
+      end
+    end
+  end
+
+  # The second send lands near the end of the first send's 24h window. One second
+  # later that first send has aged out, so a sliding window would allow another
+  # POST. The block does not, until its own 24h ends.
+  test "a blocked miss stays blocked for 24 hours and does not trickle back" do
+    with_rate_limit(CalculationMissRateLimiter, 2) do
+      start = Time.utc(2026, 11, 29, 9, 0, 0)
+      stub_request(:post, ENGINE).to_timeout
+
+      travel_to(start) do
+        get api_v1_pricing_url, params: SUMMER
+        assert_response :gateway_timeout
+      end
+
+      near_end = start + 86_390.seconds
+      travel_to(near_end) do
+        get api_v1_pricing_url, params: SUMMER
+        assert_response :gateway_timeout
+        get api_v1_pricing_url, params: AUTUMN
+        assert_response :service_unavailable
+      end
+      assert_requested :post, ENGINE, times: 2
+
+      travel_to(start + 86_401.seconds) do
+        get api_v1_pricing_url, params: WINTER
+        assert_response :service_unavailable
+      end
+      assert_requested :post, ENGINE, times: 2
+
+      travel_to(near_end + 24.hours + 1.second) do
+        get api_v1_pricing_url, params: WINTER
+        assert_response :gateway_timeout
+      end
+      assert_requested :post, ENGINE, times: 3
+    end
   end
 end

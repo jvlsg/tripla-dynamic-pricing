@@ -5,16 +5,16 @@ info:
 
 http:
   method: GET
-  url: http://localhost:3000/api/v1/pricing?period=Summer&hotel=FloatingPointResort&room=SingletonRoom
+  url: http://localhost:3000/api/v1/pricing?period=Summer&hotel=GitawayHotel&room=BooleanTwin
   params:
     - name: period
       value: Summer
       type: query
     - name: hotel
-      value: FloatingPointResort
+      value: GitawayHotel
       type: query
     - name: room
-      value: SingletonRoom
+      value: BooleanTwin
       type: query
   auth: inherit
 

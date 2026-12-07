@@ -12,11 +12,15 @@ A blocked miss is `Result.failure` with `rate_pending`, the message above, and t
 
 **Blocked by:** 05
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] A send on the miss path increments the miss Pause action, including a timeout or a non-success response. A request that does not send leaves the count unchanged.
-- [ ] Once the miss cap is spent, the response is 503 `rate_pending` with message `No current rate for this room yet. It is queued for the next refresh.`, `Retry-After` is a positive number of seconds no greater than the configured refresh interval, and the Engine receives no POST.
-- [ ] `rate_pending` includes `last_expired_rate` when an older Calculation exists, and omits it when none is stored. The status and `Retry-After` are the same in both cases. The Combination's `last_queried_at` is updated.
-- [ ] A fresh Calculation is still returned with 200 when the miss cap is already spent.
-- [ ] Overlapping misses for one Combination count a single send. The winner checks the cap again under the lock.
-- [ ] After the action blocks, further miss sends stay blocked until the 24h block ends. The allowance does not trickle back during the block. Examples move time with `travel_to` and do not sleep out the block.
+- [x] A send on the miss path increments the miss Pause action, including a timeout or a non-success response. A request that does not send leaves the count unchanged.
+- [x] Once the miss cap is spent, the response is 503 `rate_pending` with message `No current rate for this room yet. It is queued for the next refresh.`, `Retry-After` is a positive number of seconds no greater than the configured refresh interval, and the Engine receives no POST.
+- [x] `rate_pending` includes `last_expired_rate` when an older Calculation exists, and omits it when none is stored. The status and `Retry-After` are the same in both cases. The Combination's `last_queried_at` is updated.
+- [x] A fresh Calculation is still returned with 200 when the miss cap is already spent.
+- [x] Overlapping misses for one Combination count a single send. The winner checks the cap again under the lock.
+- [x] After the action blocks, further miss sends stay blocked until the 24h block ends. The allowance does not trickle back during the block. Examples move time with `travel_to` and do not sleep out the block.
+
+## Comments
+
+The miss budget is `CalculationMissRateLimiter`, one Pause action on the shared Redis configuration: scope `miss`, identifier `global`, a 24h period, and a 24h block. The cap is `MISS_PAUSE_CAP` (default 200). A valid query stamps `last_queried_at`, serves a fresh Calculation when one exists, and otherwise returns 503 `rate_pending` when that action is blocked. The winner checks again under the miss lock, then counts the POST when it goes out, including a timeout or a non-success response. `Retry-After` is the seconds until the next refresh boundary. Examples trip a smaller cap than 200 and move the block with `travel_to`.

@@ -1,8 +1,17 @@
 # Decides the current Calculation for one pricing query.
-# A valid query with nothing current sends one triple and stores the rate.
+# A valid query with nothing current sends one triple and stores the rate,
+# unless the shared miss budget is already spent.
 # Concurrent misses for one Combination share one Redis lock.
 class PricingService
-  def initialize(period:, hotel:, room:, request_id:, catalog: CatalogClient.new, engine: EngineClient.new, calculation_miss_lock: CalculationMissLock.new)
+  RATE_PENDING = "No current rate for this room yet. It is queued for the next refresh."
+
+  def initialize(
+    period:, hotel:, room:, request_id:,
+    catalog: CatalogClient.new,
+    engine: EngineClient.new,
+    calculation_miss_lock: CalculationMissLock.new,
+    rate_limiter: CalculationMissRateLimiter.current
+  )
     @period = period
     @hotel = hotel
     @room = room
@@ -10,6 +19,7 @@ class PricingService
     @catalog = catalog
     @engine = engine
     @calculation_miss_lock = calculation_miss_lock
+    @rate_limiter = rate_limiter
   end
 
   # Failure for a bad query or a failed send. Success holds the Calculation
@@ -44,19 +54,24 @@ class PricingService
     )
   end
 
-  # The stamp above is left in place when this send fails.
+  # The stamp above is left in place when this send fails or the budget blocks it.
   # The winner sends once. Waiters already blocked on this Combination share that outcome.
   def fetch_from_engine(combination)
+    return blocked_miss(combination) if @rate_limiter.rate_limited?
+
     @calculation_miss_lock.try_acquire(combination, request_id: @request_id) do
       fetch_and_store(combination)
     end
   end
 
   # A Calculation stored since the freshness read is served without a second POST.
+  # The winner checks the budget again so a token spent while waiting is not sent.
   def fetch_and_store(combination)
     current = combination.current_calculation(Time.current)
     return Result.success(current) if current
+    return blocked_miss(combination) if @rate_limiter.rate_limited?
 
+    @rate_limiter.record_send
     result = @engine.fetch(
       { period: @period, hotel: @hotel, room: @room },
       timeout_seconds: Pricing::Settings.current.sync_timeout_seconds,
@@ -78,6 +93,17 @@ class PricingService
 
   def engine_error
     EngineClient.failure("engine_error", @request_id)
+  end
+
+  def blocked_miss(combination)
+    Rails.logger.info(
+      "blocked pricing miss",
+      period: combination.period,
+      hotel: combination.hotel,
+      room: combination.room,
+      code: "rate_pending"
+    )
+    Result.failure(code: "rate_pending", message: RATE_PENDING, request_id: @request_id)
   end
 
   def complete(result)

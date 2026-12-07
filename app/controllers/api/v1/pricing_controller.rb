@@ -2,13 +2,14 @@ class Api::V1::PricingController < ApplicationController
   STATUS_BY_CODE = {
     "missing_parameter" => :bad_request,
     "invalid_parameter" => :bad_request,
+    "rate_pending" => :service_unavailable,
     "engine_timeout" => :gateway_timeout,
     "engine_error" => :bad_gateway
   }.freeze
 
-  # A failed send may include the previous Calculation. Parameter errors never do.
+  # These responses may include the previous Calculation. Parameter errors never do.
   # The field stays on the HTTP body, not on the Result.
-  EXPIRED_RATE_CODES = %w[engine_timeout engine_error].freeze
+  EXPIRED_RATE_CODES = %w[rate_pending engine_timeout engine_error].freeze
 
   def index
     result = PricingService.new(
@@ -21,11 +22,22 @@ class Api::V1::PricingController < ApplicationController
     if result.success?
       render json: calculation_body(result.value)
     else
+      apply_retry_after(result)
       render json: error_body(result), status: STATUS_BY_CODE.fetch(result.code)
     end
   end
 
   private
+
+  # Seconds until the next sweep. Positive, and never above the refresh interval.
+  # On an interval boundary the next sweep is one full interval away.
+  def apply_retry_after(failure)
+    return unless failure.code == "rate_pending"
+
+    interval = Pricing::Settings.current.refresh_interval_seconds
+    remaining = interval - (Time.current.to_i % interval)
+    response.set_header("Retry-After", remaining.to_s)
+  end
 
   def calculation_body(calculation)
     {

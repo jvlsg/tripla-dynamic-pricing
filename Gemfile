@@ -11,6 +11,10 @@ gem "sqlite3", ">= 1.4"
 
 gem "redis", "~> 5.4"
 
+# One Redis configuration for the Engine request budgets. The miss and cron
+# caps are two Pause actions, not two configurations.
+gem "pause", "0.5.1"
+
 # Use the Puma web server [https://github.com/puma/puma]
 gem "puma", ">= 5.0"
 
