@@ -14,16 +14,16 @@ class CalculationMissLockTest < ActiveSupport::TestCase
   end
 
   test "overlapping misses for one combination share one post" do
-    contend(Result.success("15000")) do |miss|
-      remaining_ms = redis.pttl(miss.key)
+    with_winner_held_in_engine(Result.success("15000")) do |held|
+      remaining_ms = redis.pttl(held.lock_key)
       assert_operator remaining_ms, :>, 1_000
       assert_operator remaining_ms, :<=, 2_000
-      refute redis.set(miss.key, "other", nx: true, ex: 2)
+      refute redis.set(held.lock_key, "other", nx: true, ex: 2)
 
-      miss.park_waiter
-      winner, waiter = miss.finish
+      held.start_waiter_and_block_until_it_waits
+      winner, waiter = held.resume_winner_then_waiter
 
-      assert_equal [winner_call], miss.calls
+      assert_equal [winner_call], held.fetch_calls
       assert_equal winner.value.id, waiter.value.id
       assert_equal 15_000, waiter.value.rate
       refute_same winner, waiter
@@ -31,42 +31,45 @@ class CalculationMissLockTest < ActiveSupport::TestCase
   end
 
   test "a waiter that reaches the sync timeout does not send" do
-    contend(Result.success("15000")) do |miss|
-      miss.park_waiter
+    with_winner_held_in_engine(Result.success("15000")) do |held|
+      held.start_waiter_and_block_until_it_waits
       travel_to(Time.current + Pricing::Settings.current.sync_timeout_seconds + 1)
-      waiter = miss.release_waiter
+      waiter = held.resume_waiter
 
-      assert_equal [winner_call], miss.calls
+      assert_equal [winner_call], held.fetch_calls
       assert_equal ["engine_timeout", "The pricing model did not respond in time.", "waiter"],
         [waiter.code, waiter.message, waiter.request_id]
-      assert_operator redis.pttl(miss.key), :>, 0
+      assert_operator redis.pttl(held.lock_key), :>, 0
     end
   end
 
   test "a waiter rebuilds the shared failure with its own request id" do
     failure = EngineClient.failure("engine_error", "winner")
 
-    contend(failure) do |miss|
-      miss.park_waiter
-      winner, waiter = miss.finish
+    with_winner_held_in_engine(failure) do |held|
+      held.start_waiter_and_block_until_it_waits
+      winner, waiter = held.resume_winner_then_waiter
 
       assert_same failure, winner
       refute_same winner, waiter
       assert_equal [failure.code, failure.message, "waiter"], [waiter.code, waiter.message, waiter.request_id]
-      assert_equal [winner_call], miss.calls
+      assert_equal [winner_call], held.fetch_calls
       assert_equal 0, Combination.find_by!(SUMMER).calculations.count
     end
   end
 
+  # Summer and Winter take different locks, so both requests may sit inside fetch together.
+  # Each fetch signals fetch_started, then blocks on let_fetch_return.
+  # The example waits until both have signaled, checks the two Redis keys, then lets both return.
   test "two different combinations miss at the same time and each sends once" do
-    entered = Queue.new
-    release = Queue.new
-    calls = []
+    fetch_started = Queue.new
+    let_fetch_return = Queue.new
+    fetch_calls = []
     engine = Object.new
     engine.define_singleton_method(:fetch) do |combinations, timeout_seconds:, request_id:|
-      calls << combinations
-      entered << true
-      release.pop
+      fetch_calls << combinations
+      fetch_started << true
+      let_fetch_return.pop
       Result.success("15000")
     end
 
@@ -75,17 +78,17 @@ class CalculationMissLockTest < ActiveSupport::TestCase
       threads = [SUMMER, WINTER].map do |triple|
         in_thread { PricingService.new(**triple, request_id: triple[:period], engine: engine).call }
       end
-      2.times { raise "combination did not send" if entered.pop(timeout: 2).nil? }
+      2.times { raise "combination did not reach the engine" if fetch_started.pop(timeout: 2).nil? }
 
       keys = [SUMMER, WINTER].map { |triple| CalculationMissLock.key_for(Combination.find_by!(triple)) }
       refute_equal keys.first, keys.last
       assert keys.all? { |key| redis.exists?(key) }
 
-      2.times { release << true }
+      2.times { let_fetch_return << true }
       assert threads.map(&:value).all?(&:success?)
-      assert_equal [SUMMER, WINTER].sort_by { |triple| triple[:period] }, calls.sort_by { |triple| triple[:period] }
+      assert_equal [SUMMER, WINTER].sort_by { |triple| triple[:period] }, fetch_calls.sort_by { |triple| triple[:period] }
     ensure
-      2.times { release << true }
+      2.times { let_fetch_return << true }
       threads.each(&:join)
     end
   end
@@ -103,6 +106,9 @@ class CalculationMissLockTest < ActiveSupport::TestCase
     refute redis.exists?(CalculationMissLock.key_for(combination))
   end
 
+  # A request runs on its own thread and its own database connection.
+  # The executor is what allows ActiveRecord on a thread the test did not start.
+  # release_connection returns that connection to the pool when the request ends.
   def in_thread(&work)
     Thread.new do
       Rails.application.executor.wrap(&work)
@@ -121,74 +127,96 @@ class CalculationMissLockTest < ActiveSupport::TestCase
     [SUMMER, Pricing::Settings.current.sync_timeout_seconds, "winner"]
   end
 
-  def contend(result, &block)
-    ContendedMiss.open(self, result, &block)
+  # Yields once the Summer winner holds the Redis lock and is blocked inside Engine#fetch.
+  # The lock and the recorded outcome stay in Redis. SleepGateLock replaces only the
+  # waiter's poll sleep, so the example decides when that wait continues.
+  def with_winner_held_in_engine(result, &block)
+    WinnerHeldInEngine.hold(self, result, &block)
   end
 
-  # Holds the winner inside the Engine and parks the waiter on the lock.
-  # The sleep is the only stand-in; the lock and the outcome stay in Redis.
-  class ContendedMiss
-    attr_reader :calls, :key
+  # One in-flight Summer miss, frozen inside the fake Engine.
+  #
+  # hold starts the winner thread and yields only after fetch is blocked.
+  # start_waiter_and_block_until_it_waits starts the second request and returns
+  # once that request has lost the lock and is blocked in its poll sleep.
+  # resume_winner lets fetch return, so the winner stores the outcome and releases the lock.
+  # resume_waiter lets the poll sleep return, so the waiter reads that outcome or times out.
+  # resume_winner_then_waiter does those two releases in that order: the outcome must be
+  # written before the waiter looks for it.
+  # hold always calls unblock_threads afterwards, so a failed assertion cannot leave either
+  # thread parked on a queue.
+  class WinnerHeldInEngine
+    attr_reader :fetch_calls, :lock_key
 
-    def self.open(test, result)
-      miss = nil
-      miss = new(test, result)
-      miss.wait_until_held
-      yield miss
+    def self.hold(test, result)
+      held = nil
+      held = new(test, result)
+      held.wait_until_winner_blocks_in_fetch
+      yield held
     ensure
-      miss&.close
+      held&.unblock_threads
     end
 
     def initialize(test, result)
       @test = test
-      @calls = []
-      @entered = Queue.new
-      @release_engine = Queue.new
-      @lock = PausingLock.new
+      @fetch_calls = []
+      @fetch_started = Queue.new
+      @let_fetch_return = Queue.new
+      @lock = SleepGateLock.new
       @engine = engine_for(result)
       @winner = test.in_thread { service("winner").call }
     end
 
-    def wait_until_held
-      unless @entered.pop(timeout: 2)
+    # Returns once the winner has acquired the lock and called fetch.
+    # Raises the winner's exception if that thread died first.
+    def wait_until_winner_blocks_in_fetch
+      unless @fetch_started.pop(timeout: 2)
         raise @winner.value if @winner.status == false
 
         raise "winner did not reach the engine"
       end
 
-      @key = CalculationMissLock.key_for(Combination.find_by!(SUMMER))
+      @lock_key = CalculationMissLock.key_for(Combination.find_by!(SUMMER))
     end
 
-    def park_waiter
+    # Starts the waiter thread and returns once it is blocked in the poll sleep.
+    # Raises the waiter's exception if that thread died before reaching the sleep.
+    def start_waiter_and_block_until_it_waits
       @waiter = @test.in_thread { service("waiter").call }
-      return if @lock.arrived.pop(timeout: 2)
+      return if @lock.waiter_blocked_in_sleep.pop(timeout: 2)
 
       raise @waiter.value if @waiter.status == false
 
-      raise "waiter did not join the lock"
+      raise "waiter did not reach the lock wait"
     end
 
-    def finish
-      [release_winner, release_waiter]
+    # Lets fetch return, then lets the waiter leave its poll sleep.
+    # The winner's Result is first because it writes the outcome the waiter reads.
+    def resume_winner_then_waiter
+      [resume_winner, resume_waiter]
     end
 
-    def release_winner
-      @release_engine << true
+    # Unblocks fetch and waits until the winner thread has finished the request.
+    def resume_winner
+      @let_fetch_return << true
       @winner.value
     end
 
-    def release_waiter
-      @lock.open_gate
+    # Unblocks the poll sleep and waits until the waiter thread has finished the request.
+    def resume_waiter
+      @lock.let_sleep_return
       @waiter.value
     end
 
-    def close
-      return if @closed
+    # Unsticks a thread still blocked in fetch or in the poll sleep, then joins both.
+    # An extra queue token is harmless when that thread already finished.
+    def unblock_threads
+      return if @unblocked
 
-      @closed = true
-      @release_engine << true
+      @unblocked = true
+      @let_fetch_return << true
       @winner&.join
-      @lock.open_gate
+      @lock.let_sleep_return
       @waiter&.join
     end
 
@@ -198,43 +226,48 @@ class CalculationMissLockTest < ActiveSupport::TestCase
       PricingService.new(**SUMMER, request_id: request_id, engine: @engine, calculation_miss_lock: @lock)
     end
 
+    # fetch records the call, signals that the winner is inside the Engine, then blocks
+    # until the example lets it return the given result.
     def engine_for(result)
-      entered = @entered
-      release = @release_engine
-      calls = @calls
+      fetch_started = @fetch_started
+      let_fetch_return = @let_fetch_return
+      fetch_calls = @fetch_calls
       engine = Object.new
       engine.define_singleton_method(:fetch) do |combinations, timeout_seconds:, request_id:|
-        calls << [combinations, timeout_seconds, request_id]
-        entered << true
-        release.pop
+        fetch_calls << [combinations, timeout_seconds, request_id]
+        fetch_started << true
+        let_fetch_return.pop
         result
       end
       engine
     end
   end
 
-  class PausingLock < CalculationMissLock
+  # The real lock, except the waiter's poll sleep blocks on a queue instead of sleeping 20 ms.
+  # The first sleep signals waiter_blocked_in_sleep and waits for let_sleep_return.
+  # A later sleep fails the example: after the gate opens, the waiter should return, not poll again.
+  class SleepGateLock < CalculationMissLock
     def initialize
       super
-      @arrived = Queue.new
-      @gate = Queue.new
-      @opened = false
+      @waiter_blocked_in_sleep = Queue.new
+      @let_sleep_return = Queue.new
+      @sleep_returned = false
     end
 
-    def arrived
-      @arrived
+    def waiter_blocked_in_sleep
+      @waiter_blocked_in_sleep
     end
 
-    def open_gate
-      @gate << true
+    def let_sleep_return
+      @let_sleep_return << true
     end
 
     def sleep(_seconds)
-      raise "waiter kept polling" if @opened
+      raise "waiter polled again after the sleep gate opened" if @sleep_returned
 
-      @arrived << true
-      @gate.pop
-      @opened = true
+      @waiter_blocked_in_sleep << true
+      @let_sleep_return.pop
+      @sleep_returned = true
     end
   end
 end
