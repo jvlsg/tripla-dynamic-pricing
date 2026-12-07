@@ -10,11 +10,15 @@ An open breaker is `Result.failure` with `engine_unavailable`, the message above
 
 **Blocked by:** 06
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] Five consecutive failed sends open the light. The next miss returns 503 `engine_unavailable` with message `The pricing model is temporarily unavailable, so no new rate was requested.`, and the Engine receives no POST.
-- [ ] `Retry-After` is the remaining cool-off. `last_expired_rate` is included when an older Calculation exists and omitted when none is stored. The status and `Retry-After` do not change with that field. `last_queried_at` is updated.
-- [ ] A fresh Calculation is still returned with 200 while the light is open.
-- [ ] A short-circuit does not increment the miss Pause action.
-- [ ] A successful send resets the failure count. After the cool-off, a miss sends again. Examples move time with `travel_to` and do not sleep out the cool-off.
-- [ ] Timeouts, connection errors, and non-success HTTP statuses all count as failed sends toward the same light.
+- [x] Five consecutive failed sends open the light. The next miss returns 503 `engine_unavailable` with message `The pricing model is temporarily unavailable, so no new rate was requested.`, and the Engine receives no POST.
+- [x] `Retry-After` is the remaining cool-off. `last_expired_rate` is included when an older Calculation exists and omitted when none is stored. The status and `Retry-After` do not change with that field. `last_queried_at` is updated.
+- [x] A fresh Calculation is still returned with 200 while the light is open.
+- [x] A short-circuit does not increment the miss Pause action.
+- [x] A successful send resets the failure count. After the cool-off, a miss sends again. Examples move time with `travel_to` and do not sleep out the cool-off.
+- [x] Timeouts, connection errors, and non-success HTTP statuses all count as failed sends toward the same light.
+
+## Comments
+
+The shared breaker is `EngineBreaker`, one Stoplight named `engine` on the process Redis. Stoplight 5.8.3 is pinned because that release compares cool-off to `Time.now`, so `travel_to` moves it. A valid query still stamps `last_queried_at` and serves a fresh Calculation first. An open breaker then returns `engine_unavailable` and does not spend a miss token. A send that goes out still branches on the Engine `Result`: a failure counts, a success clears the count. `Retry-After` is the cool-off still left, from `PricingService#circuit_breaker_retry_after`. Service examples drive that breaker through `PricingService`. Controller examples stub the service and assert the 503, the header, and `last_expired_rate`.

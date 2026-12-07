@@ -103,6 +103,33 @@ class Api::V1::PricingControllerTest < ActionDispatch::IntegrationTest
     end
   end
 
+  test "engine_unavailable Retry-After is the remaining cool-off with or without last_expired_rate" do
+    message = PricingService::ENGINE_UNAVAILABLE
+    result = Result.failure(code: "engine_unavailable", message:, request_id: "req")
+    snapshot = rate_snapshot(
+      rate: 14_000,
+      calculated_at: Time.utc(2026, 11, 29, 8, 50, 0),
+      expires_at: Time.utc(2026, 11, 29, 8, 55, 0)
+    )
+    remaining = 180
+
+    [snapshot, nil].each do |expired|
+      with_pricing_service(result, last_expired_rate: expired, circuit_breaker_retry_after: remaining) do
+        get api_v1_pricing_url, params: SUMMER
+      end
+
+      assert_response :service_unavailable
+      assert_equal remaining, Integer(response.get_header("Retry-After"))
+      body = JSON.parse(response.body)
+      assert_equal [message, "engine_unavailable", "req"], body["error"].values_at("message", "code", "request_id")
+      if expired
+        assert_equal "14000", body.dig("last_expired_rate", "rate")
+      else
+        refute body.key?("last_expired_rate")
+      end
+    end
+  end
+
   test "rate_pending Retry-After is the seconds until the next sweep" do
     interval = Pricing::Settings.current.refresh_interval_seconds
     result = Result.failure(code: "rate_pending", message: "fixture", request_id: "req")
@@ -145,10 +172,11 @@ class Api::V1::PricingControllerTest < ActionDispatch::IntegrationTest
     )
   end
 
-  def service_for(result, last_expired_rate: nil)
+  def service_for(result, last_expired_rate: nil, circuit_breaker_retry_after: nil)
     flags = { asked: false }
     service = Object.new
     service.define_singleton_method(:call) { result }
+    service.define_singleton_method(:circuit_breaker_retry_after) { circuit_breaker_retry_after }
     service.define_singleton_method(:last_expired_rate) do
       flags[:asked] = true
       last_expired_rate
@@ -159,8 +187,8 @@ class Api::V1::PricingControllerTest < ActionDispatch::IntegrationTest
 
   # Minitest treats a stub value that responds to call as the constructor.
   # The fake service does, so return it from a lambda instead.
-  def with_pricing_service(result, last_expired_rate: nil)
-    service = service_for(result, last_expired_rate:)
+  def with_pricing_service(result, last_expired_rate: nil, circuit_breaker_retry_after: nil)
+    service = service_for(result, last_expired_rate:, circuit_breaker_retry_after:)
     PricingService.stub(:new, ->(*_args, **_kwargs) { service }) { yield service }
   end
 

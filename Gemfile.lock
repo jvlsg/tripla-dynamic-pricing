@@ -230,6 +230,9 @@ GEM
     sqlite3 (2.7.3-aarch64-linux-musl)
     sqlite3 (2.7.3-x86_64-darwin)
     sqlite3 (2.7.3-x86_64-linux-musl)
+    stoplight (5.8.3)
+      concurrent-ruby
+      zeitwerk
     stringio (3.1.7)
     thor (1.4.0)
     timeout (0.4.3)
@@ -262,6 +265,7 @@ DEPENDENCIES
   rails_semantic_logger (~> 4.20)
   redis (~> 5.4)
   sqlite3 (>= 1.4)
+  stoplight (= 5.8.3)
   tzinfo-data
   webmock
 

@@ -3,13 +3,14 @@ class Api::V1::PricingController < ApplicationController
     "missing_parameter" => :bad_request,
     "invalid_parameter" => :bad_request,
     "rate_pending" => :service_unavailable,
+    "engine_unavailable" => :service_unavailable,
     "engine_timeout" => :gateway_timeout,
     "engine_error" => :bad_gateway
   }.freeze
 
   # These responses may include the previous Calculation. Parameter errors never do.
   # The field stays on the HTTP body, not on the Result.
-  EXPIRED_RATE_CODES = %w[rate_pending engine_timeout engine_error].freeze
+  EXPIRED_RATE_CODES = %w[rate_pending engine_unavailable engine_timeout engine_error].freeze
 
   def index
     service = PricingService.new(
@@ -23,21 +24,24 @@ class Api::V1::PricingController < ApplicationController
     if result.success?
       render json: calculation_body(result.value)
     else
-      apply_retry_after(result)
+      apply_retry_after(result, service)
       render json: error_body(result, service), status: STATUS_BY_CODE.fetch(result.code)
     end
   end
 
   private
 
-  # Seconds until the next sweep. Positive, and never above the refresh interval.
-  # On an interval boundary the next sweep is one full interval away.
-  def apply_retry_after(failure)
-    return unless failure.code == "rate_pending"
-
-    interval = Pricing::Settings.current.refresh_interval_seconds
-    remaining = interval - (Time.current.to_i % interval)
-    response.set_header("Retry-After", remaining.to_s)
+  # rate_pending waits for the next sweep. engine_unavailable waits out the
+  # cool-off still left on the shared breaker. Both are a positive number of seconds.
+  def apply_retry_after(failure, service)
+    seconds = case failure.code
+    when "rate_pending"
+      interval = Pricing::Settings.current.refresh_interval_seconds
+      interval - (Time.current.to_i % interval)
+    when "engine_unavailable"
+      service.circuit_breaker_retry_after
+    end
+    response.set_header("Retry-After", seconds.to_s) if seconds
   end
 
   def calculation_body(calculation)

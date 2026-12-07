@@ -1,16 +1,18 @@
 # Decides the current Calculation for one pricing query.
 # A valid query with nothing current sends one triple and stores the rate,
-# unless the shared miss budget is already spent.
+# unless the shared breaker is open or the shared miss budget is already spent.
 # Concurrent misses for one Combination share one Redis lock.
 class PricingService
   RATE_PENDING = "No current rate for this room yet. It is queued for the next refresh."
+  ENGINE_UNAVAILABLE = "The pricing model is temporarily unavailable, so no new rate was requested."
 
   def initialize(
     period:, hotel:, room:, request_id:,
     catalog: CatalogClient.new,
     engine: EngineClient.new,
     calculation_miss_lock: CalculationMissLock.new,
-    rate_limiter: CalculationMissRateLimiter.current
+    rate_limiter: CalculationMissRateLimiter.current,
+    breaker: EngineBreaker.current
   )
     @period = period
     @hotel = hotel
@@ -20,6 +22,7 @@ class PricingService
     @engine = engine
     @calculation_miss_lock = calculation_miss_lock
     @rate_limiter = rate_limiter
+    @breaker = breaker
   end
 
   # Failure for a bad query or a failed send. Success holds the Calculation
@@ -51,6 +54,11 @@ class PricingService
       .first
   end
 
+  # Seconds of cool-off still left on the shared breaker.
+  def circuit_breaker_retry_after
+    @breaker.retry_after
+  end
+
   private
 
   def missing?
@@ -65,9 +73,11 @@ class PricingService
     )
   end
 
-  # The stamp above is left in place when this send fails or the budget blocks it.
+  # The stamp above is left in place when this send fails, the breaker is open,
+  # or the budget blocks it. An open breaker sends nothing and spends no miss token.
   # The winner sends once. Waiters already blocked on this Combination share that outcome.
   def fetch_from_engine(combination)
+    return unavailable(combination) if @breaker.open?
     return blocked_miss(combination) if @rate_limiter.rate_limited?
 
     @calculation_miss_lock.try_acquire(combination, request_id: @request_id) do
@@ -77,17 +87,22 @@ class PricingService
 
   # A Calculation stored since the freshness read is served without a second POST.
   # The winner checks the budget again so a token spent while waiting is not sent.
+  # The send itself goes through the breaker, so a failure counts and a success clears it.
   def fetch_and_store(combination)
     current = combination.current_calculation(Time.current)
     return Result.success(current) if current
     return blocked_miss(combination) if @rate_limiter.rate_limited?
 
-    @rate_limiter.record_send
-    result = @engine.fetch(
-      { period: @period, hotel: @hotel, room: @room },
-      timeout_seconds: Pricing::Settings.current.sync_timeout_seconds,
-      request_id: @request_id
-    )
+    result = @breaker.run do
+      @rate_limiter.record_send
+      @engine.fetch(
+        { period: @period, hotel: @hotel, room: @room },
+        timeout_seconds: Pricing::Settings.current.sync_timeout_seconds,
+        request_id: @request_id
+      )
+    end
+    return unavailable(combination) unless result
+
     stored = result.success? ? store_rate(combination, result.value) : result
     log_miss(stored)
     stored
@@ -115,6 +130,17 @@ class PricingService
       code: "rate_pending"
     )
     Result.failure(code: "rate_pending", message: RATE_PENDING, request_id: @request_id)
+  end
+
+  def unavailable(combination)
+    Rails.logger.info(
+      "short-circuited pricing miss",
+      period: combination.period,
+      hotel: combination.hotel,
+      room: combination.room,
+      code: "engine_unavailable"
+    )
+    Result.failure(code: "engine_unavailable", message: ENGINE_UNAVAILABLE, request_id: @request_id)
   end
 
   def complete(result)

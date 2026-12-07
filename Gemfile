@@ -15,6 +15,10 @@ gem "redis", "~> 5.4"
 # caps are two Pause actions, not two configurations.
 gem "pause", "0.5.1"
 
+# One shared light for every workload that calls the Engine. 5.x records
+# cool-off against Time.now, so the application clock moves it.
+gem "stoplight", "5.8.3"
+
 # Use the Puma web server [https://github.com/puma/puma]
 gem "puma", ">= 5.0"
 

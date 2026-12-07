@@ -206,6 +206,173 @@ class PricingServiceTest < ActiveSupport::TestCase
     end
   end
 
+  test "five consecutive failed sends open the breaker and the next miss does not send" do
+    calls = []
+    events = []
+    engine = failing_engine(["engine_timeout"], calls)
+    limiter = counting_limiter(events)
+    now = Time.utc(2026, 11, 29, 9, 0, 0)
+    combination = Combination.find_by!(AUTUMN)
+
+    travel_to(now) do
+      Pricing::Settings.current.breaker_threshold.times do |i|
+        failed = PricingService.new(**SUMMER, request_id: "fail-#{i}", engine:, rate_limiter: limiter).call
+        assert_equal "engine_timeout", failed.code
+      end
+
+      result = PricingService.new(**AUTUMN, request_id: "next", engine:, rate_limiter: limiter).call
+
+      assert_equal ["engine_unavailable", PricingService::ENGINE_UNAVAILABLE, "next"],
+        [result.code, result.message, result.request_id]
+      assert_equal now, combination.reload.last_queried_at
+    end
+
+    assert_equal Array.new(Pricing::Settings.current.breaker_threshold, SUMMER), calls
+    assert_equal [:check, :check, :record] * Pricing::Settings.current.breaker_threshold, events
+  end
+
+  test "an open breaker reports the remaining cool-off and the same last_expired_rate rule" do
+    calls = []
+    engine = failing_engine(["engine_timeout"], calls)
+    limiter = allowing_limiter
+    now = Time.utc(2026, 11, 29, 9, 0, 0)
+    cool_off = Pricing::Settings.current.breaker_cool_off_minutes * 60
+    summer = Combination.find_by!(SUMMER)
+    expired = summer.calculations.create!(rate: 14_000, calculated_at: now - 10.minutes)
+    autumn = Combination.find_by!(AUTUMN)
+
+    travel_to(now) do
+      open_breaker(engine:, limiter:)
+
+      with_expired = PricingService.new(**SUMMER, request_id: "with", engine: engine_raising, rate_limiter: limiter)
+      without = PricingService.new(**AUTUMN, request_id: "without", engine: engine_raising, rate_limiter: limiter)
+      with_result = with_expired.call
+      without_result = without.call
+
+      assert_equal "engine_unavailable", with_result.code
+      assert_equal "engine_unavailable", without_result.code
+      assert_equal expired, with_expired.last_expired_rate
+      assert_nil without.last_expired_rate
+      assert_equal cool_off, with_expired.circuit_breaker_retry_after
+      assert_equal cool_off, without.circuit_breaker_retry_after
+      assert_equal now, summer.reload.last_queried_at
+      assert_equal now, autumn.reload.last_queried_at
+    end
+
+    travel_to(now + 1.second) do
+      later = PricingService.new(**SUMMER, request_id: "later", engine: engine_raising, rate_limiter: limiter)
+      later.call
+
+      assert_equal cool_off - 1, later.circuit_breaker_retry_after
+    end
+    assert_equal Array.new(Pricing::Settings.current.breaker_threshold, SUMMER), calls
+  end
+
+  test "a fresh calculation is served while the breaker is open" do
+    calls = []
+    engine = failing_engine(["engine_timeout"], calls)
+    limiter = counting_limiter([])
+    now = Time.utc(2026, 11, 29, 9, 0, 0)
+    combination = Combination.find_by!(SUMMER)
+
+    current = travel_to(now) do
+      open_breaker(engine:, limiter:)
+      combination.calculations.create!(rate: 15_000, calculated_at: now)
+
+      result = PricingService.new(**SUMMER, request_id: "fresh", engine: engine_raising, rate_limiter: limiter).call
+      assert result.success?
+      result.value
+    end
+
+    assert_equal 15_000, current.rate
+    assert_equal Array.new(Pricing::Settings.current.breaker_threshold, SUMMER), calls
+    assert_equal now, combination.reload.last_queried_at
+  end
+
+  test "a successful send resets the failure count and a miss sends again after cool-off" do
+    calls = []
+    outcomes = []
+    engine = Object.new
+    engine.define_singleton_method(:fetch) do |combinations, **|
+      calls << combinations
+      outcome = outcomes.shift
+      if outcome == :success
+        Result.success("15000")
+      else
+        Result.failure(code: "engine_timeout", message: "timed out", request_id: "send")
+      end
+    end
+    limiter = allowing_limiter
+    start = Time.utc(2026, 11, 29, 9, 0, 0)
+    threshold = Pricing::Settings.current.breaker_threshold
+    cool_off = Pricing::Settings.current.breaker_cool_off_minutes.minutes
+    outcomes.concat([:timeout] * (threshold - 1))
+    outcomes << :success
+    outcomes.concat([:timeout] * threshold)
+    outcomes << :timeout
+
+    travel_to(start) do
+      (threshold - 1).times do |i|
+        failed = PricingService.new(**SUMMER, request_id: "before-#{i}", engine:, rate_limiter: limiter).call
+        assert_equal "engine_timeout", failed.code
+      end
+
+      stored = PricingService.new(**SUMMER, request_id: "reset", engine:, rate_limiter: limiter).call
+      assert stored.success?
+    end
+
+    opened_at = start + cool_off + 1.minute
+    travel_to(opened_at) do
+      (threshold - 1).times do |i|
+        failed = PricingService.new(**AUTUMN, request_id: "after-#{i}", engine:, rate_limiter: limiter).call
+        assert_equal "engine_timeout", failed.code
+      end
+
+      opening = PricingService.new(**AUTUMN, request_id: "opening", engine:, rate_limiter: limiter).call
+      assert_equal "engine_timeout", opening.code
+
+      blocked = PricingService.new(**WINTER, request_id: "blocked", engine:, rate_limiter: limiter).call
+      assert_equal "engine_unavailable", blocked.code
+    end
+
+    travel_to(opened_at + cool_off) do
+      still = PricingService.new(**WINTER, request_id: "still", engine:, rate_limiter: limiter).call
+      assert_equal "engine_unavailable", still.code
+    end
+
+    travel_to(opened_at + cool_off + 1.second) do
+      resumed = PricingService.new(**WINTER, request_id: "resumed", engine:, rate_limiter: limiter).call
+      assert_equal "engine_timeout", resumed.code
+    end
+
+    assert_equal(
+      Array.new(threshold, SUMMER) + Array.new(threshold, AUTUMN) + [WINTER],
+      calls
+    )
+    assert_empty outcomes
+  end
+
+  test "timeouts and engine errors count toward the same breaker" do
+    calls = []
+    codes = %w[engine_timeout engine_error]
+    engine = failing_engine(codes, calls)
+    limiter = allowing_limiter
+    now = Time.utc(2026, 11, 29, 9, 0, 0)
+    threshold = Pricing::Settings.current.breaker_threshold
+
+    travel_to(now) do
+      threshold.times do |i|
+        failed = PricingService.new(**SUMMER, request_id: "mix-#{i}", engine:, rate_limiter: limiter).call
+        assert_equal codes[i % codes.size], failed.code
+      end
+
+      blocked = PricingService.new(**SUMMER, request_id: "next", engine:, rate_limiter: limiter).call
+      assert_equal "engine_unavailable", blocked.code
+    end
+
+    assert_equal Array.new(threshold, SUMMER), calls
+  end
+
   test "last_expired_rate is nil when no stored row is expired" do
     combination = Combination.find_by!(SUMMER)
     now = Time.utc(2026, 11, 29, 9, 0, 0)
@@ -265,5 +432,32 @@ class PricingServiceTest < ActiveSupport::TestCase
     limiter.define_singleton_method(:rate_limited?) { false }
     limiter.define_singleton_method(:record_send) { nil }
     limiter
+  end
+
+  def counting_limiter(events)
+    limiter = Object.new
+    limiter.define_singleton_method(:rate_limited?) do
+      events << :check
+      false
+    end
+    limiter.define_singleton_method(:record_send) { events << :record }
+    limiter
+  end
+
+  def failing_engine(codes, calls)
+    engine = Object.new
+    engine.define_singleton_method(:fetch) do |combinations, **|
+      calls << combinations
+      code = codes[(calls.size - 1) % codes.size]
+      Result.failure(code:, message: code, request_id: "send")
+    end
+    engine
+  end
+
+  def open_breaker(engine:, limiter:)
+    Pricing::Settings.current.breaker_threshold.times do |i|
+      failed = PricingService.new(**SUMMER, request_id: "open-#{i}", engine:, rate_limiter: limiter).call
+      assert_equal "engine_timeout", failed.code
+    end
   end
 end
