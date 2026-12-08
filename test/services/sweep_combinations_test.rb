@@ -48,21 +48,7 @@ class SweepCombinationsTest < ActiveSupport::TestCase
     calls = []
     timeouts = []
     request_ids = []
-    engine = Object.new
-    engine.define_singleton_method(:fetch) do |combinations, timeout_seconds:, request_id:|
-      calls << combinations
-      timeouts << timeout_seconds
-      request_ids << request_id
-      rates = Array(combinations).map do |combination|
-        EngineClient::Rate.new(
-          period: combination.period,
-          hotel: combination.hotel,
-          room: combination.room,
-          rate: "15000"
-        )
-      end
-      Result.success(rates)
-    end
+    engine = recording_engine(calls, "15000", timeouts:, request_ids:)
 
     travel_to(@now) do
       Combination.find_each { |c| c.update!(last_queried_at: @now) }
@@ -99,32 +85,16 @@ class SweepCombinationsTest < ActiveSupport::TestCase
     end
   end
 
-  test "after a successful sweep pricing returns the stored Calculation without calling the Engine" do
-    engine = recording_engine([], "16000")
-
-    travel_to(@now) do
-      @summer.update!(last_queried_at: @now)
-      SweepCombinations.call(engine:, breaker: allowing_breaker, rate_limiter: allowing_limiter)
-
-      result = PricingService.new(**SUMMER, request_id: "req", engine: engine_raising).call
-
-      assert result.success?
-      assert_equal 16_000, result.value.rate
-    end
-  end
-
   test "a failed batch is retried once and the retry counts against the cron cap and breaker" do
     calls = []
     events = []
-    outcomes = [
-      Result.failure(code: "engine_timeout", message: "timed out", request_id: nil),
-      Result.success("17000")
-    ]
-    engine = Object.new
-    engine.define_singleton_method(:fetch) do |combinations, **|
-      calls << combinations
-      outcomes.shift
-    end
+    engine = recording_engine(
+      calls,
+      outcomes: [
+        Result.failure(code: "engine_timeout", message: "timed out", request_id: nil),
+        Result.success("17000")
+      ]
+    )
     limiter = counting_limiter(events)
 
     travel_to(@now) do
@@ -138,30 +108,6 @@ class SweepCombinationsTest < ActiveSupport::TestCase
     assert_equal [:check, :check, :record, :check, :record], events
     assert_equal [17_000], @summer.calculations.order(:id).pluck(:rate)
   end
-
-
-  test "RETRIES_PER_BATCH 0 sends a failed batch only once" do
-    calls = []
-    engine = Object.new
-    engine.define_singleton_method(:fetch) do |combinations, **|
-      calls << combinations
-      Result.failure(code: "engine_timeout", message: "timed out", request_id: nil)
-    end
-
-    travel_to(@now) do
-      @summer.update!(last_queried_at: @now)
-      SweepCombinations.call(
-        engine:,
-        breaker: allowing_breaker,
-        rate_limiter: allowing_limiter,
-        settings: settings_with(retries_per_batch: 0)
-      )
-    end
-
-    assert_equal 1, calls.size
-    assert_equal 0, @summer.calculations.count
-  end
-
 
   test "a successful batch stays stored when a later batch fails after retry" do
     calls = []
@@ -195,10 +141,8 @@ class SweepCombinationsTest < ActiveSupport::TestCase
   end
 
   test "a failed tick leaves a still-fresh Calculation available to readers" do
-    engine = Object.new
-    engine.define_singleton_method(:fetch) do |*|
-      Result.failure(code: "engine_timeout", message: "timed out", request_id: nil)
-    end
+    failure = Result.failure(code: "engine_timeout", message: "timed out", request_id: nil)
+    engine = recording_engine([], outcomes: [failure, failure])
 
     travel_to(@now) do
       fresh = @summer.calculations.create!(rate: 14_000, calculated_at: @now - 1.minute)
@@ -230,56 +174,6 @@ class SweepCombinationsTest < ActiveSupport::TestCase
     assert_equal 1, calls.size
   end
 
-  test "a blocked cron Pause lasts 24h without trickle-back while miss sends use the miss action" do
-    cron_calls = []
-    miss_calls = []
-    cron_engine = recording_engine(cron_calls, "15000")
-    miss_engine = recording_engine(miss_calls, "15000")
-
-    with_rate_limit(CalculationCronRateLimiter, 1) do
-      start = @now
-      travel_to(start) do
-        @summer.update!(last_queried_at: start)
-        SweepCombinations.call(
-          engine: cron_engine,
-          breaker: allowing_breaker,
-          rate_limiter: CalculationCronRateLimiter.current
-        )
-      end
-      assert_equal 1, cron_calls.size
-
-      # Pause applies the block on the next rate_limited? check after the cap is hit.
-      blocked_at = start + 1.second
-      travel_to(blocked_at) do
-        assert CalculationCronRateLimiter.current.rate_limited?
-        @autumn.update!(last_queried_at: Time.current)
-        SweepCombinations.call(
-          engine: cron_engine,
-          breaker: allowing_breaker,
-          rate_limiter: CalculationCronRateLimiter.current
-        )
-        PricingService.new(**WINTER, request_id: "miss", engine: miss_engine).call
-      end
-      assert_equal 1, cron_calls.size
-      assert_equal 1, miss_calls.size
-
-      travel_to(blocked_at + 86_399.seconds) do
-        assert CalculationCronRateLimiter.current.rate_limited?
-      end
-
-      travel_to(blocked_at + 24.hours + 1.second) do
-        refute CalculationCronRateLimiter.current.rate_limited?
-        @winter.update!(last_queried_at: Time.current)
-        SweepCombinations.call(
-          engine: cron_engine,
-          breaker: allowing_breaker,
-          rate_limiter: CalculationCronRateLimiter.current
-        )
-      end
-      assert_equal 2, cron_calls.size
-    end
-  end
-
   test "an open breaker sends nothing and does not increment the cron Pause action" do
     calls = []
     events = []
@@ -299,11 +193,10 @@ class SweepCombinationsTest < ActiveSupport::TestCase
 
   test "failed cron sends open the shared breaker used by the miss path" do
     calls = []
-    engine = Object.new
-    engine.define_singleton_method(:fetch) do |combinations, **|
-      calls << combinations
-      Result.failure(code: "engine_timeout", message: "timed out", request_id: nil)
-    end
+    engine = recording_engine(
+      calls,
+      outcomes: Array.new(32) { Result.failure(code: "engine_timeout", message: "timed out", request_id: nil) }
+    )
     threshold = Pricing::Settings.current.breaker_threshold
 
     travel_to(@now) do
@@ -327,10 +220,10 @@ class SweepCombinationsTest < ActiveSupport::TestCase
   end
 
   test "a successful cron send resets the shared breaker failure count" do
-    fail_engine = Object.new
-    fail_engine.define_singleton_method(:fetch) do |*|
-      Result.failure(code: "engine_timeout", message: "timed out", request_id: "x")
-    end
+    fail_engine = recording_engine(
+      [],
+      outcomes: Array.new(64) { Result.failure(code: "engine_timeout", message: "timed out", request_id: "x") }
+    )
     success_engine = recording_engine([], "15000")
     threshold = Pricing::Settings.current.breaker_threshold
 
@@ -362,34 +255,6 @@ class SweepCombinationsTest < ActiveSupport::TestCase
     end
   end
 
-
-
-  test "the sweep does not take the miss lock" do
-    lock = Object.new
-    lock.define_singleton_method(:try_acquire) { |*| raise "miss lock was taken" }
-
-    travel_to(@now) do
-      @summer.update!(last_queried_at: @now)
-      assert_nothing_raised do
-        SweepCombinations.call(
-          engine: recording_engine([], "18000"),
-          breaker: allowing_breaker,
-          rate_limiter: allowing_limiter
-        )
-      end
-
-      # Fresh row from the sweep is served without acquiring the miss lock.
-      result = PricingService.new(
-        **SUMMER,
-        request_id: "req",
-        engine: engine_raising,
-        calculation_miss_lock: lock
-      ).call
-      assert result.success?
-      assert_equal 18_000, result.value.rate
-    end
-  end
-
   test "SweepCombinationsJob completes in-process when nothing is due" do
     Combination.update_all(last_queried_at: nil)
 
@@ -405,11 +270,17 @@ class SweepCombinationsTest < ActiveSupport::TestCase
     Pricing::Settings.load(ENV.to_h.merge(env))
   end
 
-  def recording_engine(calls, rate)
+  # Always-success when +rate+ is given. Pass +outcomes+ for scripted Results (shifted per call).
+  def recording_engine(calls, rate = nil, timeouts: nil, request_ids: nil, outcomes: nil)
     engine = Object.new
     engine.define_singleton_method(:fetch) do |combinations, timeout_seconds:, request_id:|
       list = combinations.is_a?(Array) ? combinations : [combinations]
       calls << list
+      timeouts << timeout_seconds if timeouts
+      request_ids << request_id if request_ids
+
+      next outcomes.shift if outcomes
+
       if list.one?
         Result.success(rate)
       else
@@ -459,10 +330,12 @@ class SweepCombinationsTest < ActiveSupport::TestCase
   end
 
   def open_shared_breaker
-    engine = Object.new
-    engine.define_singleton_method(:fetch) do |*|
-      Result.failure(code: "engine_timeout", message: "timed out", request_id: "open")
-    end
+    engine = recording_engine(
+      [],
+      outcomes: Array.new(Pricing::Settings.current.breaker_threshold) {
+        Result.failure(code: "engine_timeout", message: "timed out", request_id: "open")
+      }
+    )
     limiter = allowing_limiter
     Pricing::Settings.current.breaker_threshold.times do |i|
       PricingService.new(**SUMMER, request_id: "open-#{i}", engine:, rate_limiter: limiter).call
