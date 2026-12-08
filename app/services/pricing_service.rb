@@ -47,12 +47,6 @@ class PricingService
       .first
   end
 
-  # Seconds of cool-off still left on the shared breaker. Read after the
-  # client has already returned engine_unavailable.
-  def circuit_breaker_retry_after
-    EngineBreaker.current.retry_after
-  end
-
   private
 
   def missing?
