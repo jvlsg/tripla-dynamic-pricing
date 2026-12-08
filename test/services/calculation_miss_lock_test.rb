@@ -46,11 +46,7 @@ class CalculationMissLockTest < ActiveSupport::TestCase
   end
 
   test "a waiter rebuilds the shared failure with its own request id" do
-    failure = Result.failure(
-      code: "engine_error",
-      message: "The pricing model could not calculate a rate for this request.",
-      request_id: "winner"
-    )
+    failure = EngineErrors::INTERNAL_ERROR.failure(request_id: "winner")
 
     with_winner_held_in_engine(failure) do |held|
       held.start_waiter_and_block_until_it_waits

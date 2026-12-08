@@ -73,8 +73,8 @@ class SweepCombinations
           break
         end
 
-        return "cron_cap" if result.code == EngineClient::BUDGET_SPENT
-        return "breaker" if result.code == "engine_unavailable"
+        return "cron_cap" if result.code == EngineErrors::BUDGET_SPENT.code
+        return "breaker" if result.code == EngineErrors::UNAVAILABLE.code
 
         last_failure = result
         Rails.logger.warn(

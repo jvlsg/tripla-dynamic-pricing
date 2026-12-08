@@ -64,7 +64,7 @@ class EngineClientTest < ActiveSupport::TestCase
 
       assert result.failure?, rates.inspect
       assert_equal(
-        ["engine_error", EngineClient::MESSAGES.fetch("engine_error"), "bad"],
+        [EngineErrors::INTERNAL_ERROR.code, EngineErrors::INTERNAL_ERROR.message, "bad"],
         [result.code, result.message, result.request_id]
       )
     end
@@ -76,7 +76,7 @@ class EngineClientTest < ActiveSupport::TestCase
     result = miss_client.list_rates(SUMMER, timeout_seconds: 2, request_id: "other")
 
     assert_equal(
-      ["engine_error", EngineClient::MESSAGES.fetch("engine_error"), "other"],
+      [EngineErrors::INTERNAL_ERROR.code, EngineErrors::INTERNAL_ERROR.message, "other"],
       [result.code, result.message, result.request_id]
     )
   end
@@ -91,7 +91,7 @@ class EngineClientTest < ActiveSupport::TestCase
         result = miss_client.list_rates(SUMMER, timeout_seconds: 2, request_id: "open")
 
         assert_equal(
-          ["engine_unavailable", EngineClient::MESSAGES.fetch("engine_unavailable"), "open"],
+          [EngineErrors::UNAVAILABLE.code, EngineErrors::UNAVAILABLE.message, "open"],
           [result.code, result.message, result.request_id]
         )
         assert_not_requested :post, PRICING_URL
@@ -135,8 +135,8 @@ class EngineClientTest < ActiveSupport::TestCase
         result = client.list_rates(SUMMER, timeout_seconds: 2, request_id: "race")
 
         assert EngineBreaker.current.open?
-        assert_equal "engine_unavailable", result.code
-        assert_equal EngineClient::MESSAGES.fetch("engine_unavailable"), result.message
+        assert_equal EngineErrors::UNAVAILABLE.code, result.code
+        assert_equal EngineErrors::UNAVAILABLE.message, result.message
         assert_not_requested :post, PRICING_URL
       end
 
@@ -157,7 +157,7 @@ class EngineClientTest < ActiveSupport::TestCase
       refused = miss_client.list_rates(AUTUMN, timeout_seconds: 2, request_id: "second")
 
       assert_equal(
-        [EngineClient::BUDGET_SPENT, EngineClient::MESSAGES.fetch(EngineClient::BUDGET_SPENT), "second"],
+        [EngineErrors::BUDGET_SPENT.code, EngineErrors::BUDGET_SPENT.message, "second"],
         [refused.code, refused.message, refused.request_id]
       )
       assert_requested :post, PRICING_URL, times: 1
@@ -170,10 +170,10 @@ class EngineClientTest < ActiveSupport::TestCase
       timed_out = miss_client.list_rates(SUMMER, timeout_seconds: 2, request_id: "slow")
 
       assert_equal(
-        ["engine_timeout", EngineClient::MESSAGES.fetch("engine_timeout"), "slow"],
+        [EngineErrors::TIMEOUT.code, EngineErrors::TIMEOUT.message, "slow"],
         [timed_out.code, timed_out.message, timed_out.request_id]
       )
-      assert_equal EngineClient::BUDGET_SPENT, miss_client.list_rates(AUTUMN, timeout_seconds: 2).code
+      assert_equal EngineErrors::BUDGET_SPENT.code, miss_client.list_rates(AUTUMN, timeout_seconds: 2).code
       assert_requested :post, PRICING_URL, times: 1
     end
 
@@ -184,10 +184,10 @@ class EngineClientTest < ActiveSupport::TestCase
       errored = miss_client.list_rates(SUMMER, timeout_seconds: 2, request_id: "down")
 
       assert_equal(
-        ["engine_error", EngineClient::MESSAGES.fetch("engine_error"), "down"],
+        [EngineErrors::INTERNAL_ERROR.code, EngineErrors::INTERNAL_ERROR.message, "down"],
         [errored.code, errored.message, errored.request_id]
       )
-      assert_equal EngineClient::BUDGET_SPENT, miss_client.list_rates(AUTUMN, timeout_seconds: 2).code
+      assert_equal EngineErrors::BUDGET_SPENT.code, miss_client.list_rates(AUTUMN, timeout_seconds: 2).code
     end
   end
 
@@ -197,23 +197,23 @@ class EngineClientTest < ActiveSupport::TestCase
       start = Time.utc(2026, 11, 29, 9, 0, 0)
 
       travel_to(start) do
-        assert_equal "engine_timeout", miss_client.list_rates(SUMMER, timeout_seconds: 2).code
+        assert_equal EngineErrors::TIMEOUT.code, miss_client.list_rates(SUMMER, timeout_seconds: 2).code
       end
 
       near_end = start + 86_390.seconds
       travel_to(near_end) do
-        assert_equal "engine_timeout", miss_client.list_rates(SUMMER, timeout_seconds: 2).code
-        assert_equal EngineClient::BUDGET_SPENT, miss_client.list_rates(AUTUMN, timeout_seconds: 2).code
+        assert_equal EngineErrors::TIMEOUT.code, miss_client.list_rates(SUMMER, timeout_seconds: 2).code
+        assert_equal EngineErrors::BUDGET_SPENT.code, miss_client.list_rates(AUTUMN, timeout_seconds: 2).code
       end
       assert_requested :post, PRICING_URL, times: 2
 
       travel_to(start + 86_401.seconds) do
-        assert_equal EngineClient::BUDGET_SPENT, miss_client.list_rates(WINTER, timeout_seconds: 2).code
+        assert_equal EngineErrors::BUDGET_SPENT.code, miss_client.list_rates(WINTER, timeout_seconds: 2).code
       end
       assert_requested :post, PRICING_URL, times: 2
 
       travel_to(near_end + 24.hours + 1.second) do
-        assert_equal "engine_timeout", miss_client.list_rates(WINTER, timeout_seconds: 2).code
+        assert_equal EngineErrors::TIMEOUT.code, miss_client.list_rates(WINTER, timeout_seconds: 2).code
       end
       assert_requested :post, PRICING_URL, times: 3
     end
@@ -235,7 +235,7 @@ class EngineClientTest < ActiveSupport::TestCase
 
     travel_to(start) do
       (threshold - 1).times do |i|
-        assert_equal "engine_timeout", miss.list_rates(SUMMER, timeout_seconds: 2, request_id: "m-#{i}").code
+        assert_equal EngineErrors::TIMEOUT.code, miss.list_rates(SUMMER, timeout_seconds: 2, request_id: "m-#{i}").code
       end
 
       cleared = sweep.list_rates(AUTUMN, timeout_seconds: 10, request_id: nil)
@@ -246,26 +246,26 @@ class EngineClientTest < ActiveSupport::TestCase
     opened_at = start + 1.minute
     travel_to(opened_at) do
       (threshold - 1).times do |i|
-        assert_equal "engine_error", sweep.list_rates(SUMMER, timeout_seconds: 10, request_id: nil).code
+        assert_equal EngineErrors::INTERNAL_ERROR.code, sweep.list_rates(SUMMER, timeout_seconds: 10, request_id: nil).code
       end
 
       opening = miss.list_rates(SUMMER, timeout_seconds: 2, request_id: "open")
-      assert_equal "engine_error", opening.code
+      assert_equal EngineErrors::INTERNAL_ERROR.code, opening.code
       assert EngineBreaker.current.open?
 
       refused = sweep.list_rates(WINTER, timeout_seconds: 10, request_id: nil)
-      assert_equal "engine_unavailable", refused.code
+      assert_equal EngineErrors::UNAVAILABLE.code, refused.code
     end
 
     assert_requested :post, PRICING_URL, times: threshold * 2
 
     travel_to(opened_at + cool_off) do
-      assert_equal "engine_unavailable", miss.list_rates(WINTER, timeout_seconds: 2).code
+      assert_equal EngineErrors::UNAVAILABLE.code, miss.list_rates(WINTER, timeout_seconds: 2).code
     end
     assert_requested :post, PRICING_URL, times: threshold * 2
 
     travel_to(opened_at + cool_off + 1.second) do
-      assert_equal "engine_timeout", miss.list_rates(WINTER, timeout_seconds: 2).code
+      assert_equal EngineErrors::TIMEOUT.code, miss.list_rates(WINTER, timeout_seconds: 2).code
     end
     assert_requested :post, PRICING_URL, times: (threshold * 2) + 1
   end

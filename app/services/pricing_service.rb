@@ -1,7 +1,6 @@
 # Core logic for Pricing. Manipulates the Calculation and Combination models to serve a rate.
 class PricingService
   RATE_PENDING = "No current rate for this room yet. It is queued for the next refresh."
-  ENGINE_UNAVAILABLE = EngineClient::MESSAGES.fetch("engine_unavailable")
 
   def initialize(
     period:, hotel:, room:, request_id:,
@@ -85,10 +84,10 @@ class PricingService
   # that does not name this Combination is engine_error, and nothing is stored.
   def apply_client_result(combination, result)
     if result.failure?
-      return blocked_miss(combination) if result.code == EngineClient::BUDGET_SPENT
+      return blocked_miss(combination) if result.code == EngineErrors::BUDGET_SPENT.code
 
-      log_short_circuit(combination) if result.code == "engine_unavailable"
-      log_miss(result) unless result.code == "engine_unavailable"
+      log_short_circuit(combination) if result.code == EngineErrors::UNAVAILABLE.code
+      log_miss(result) unless result.code == EngineErrors::UNAVAILABLE.code
       return result
     end
 
@@ -109,11 +108,7 @@ class PricingService
   end
 
   def engine_error
-    Result.failure(
-      code: "engine_error",
-      message: EngineClient::MESSAGES.fetch("engine_error"),
-      request_id: @request_id
-    )
+    EngineErrors::INTERNAL_ERROR.failure(request_id: @request_id)
   end
 
   def blocked_miss(combination)
@@ -133,7 +128,7 @@ class PricingService
       period: combination.period,
       hotel: combination.hotel,
       room: combination.room,
-      code: "engine_unavailable"
+      code: EngineErrors::UNAVAILABLE.code
     )
   end
 

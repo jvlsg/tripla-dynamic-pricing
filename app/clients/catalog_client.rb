@@ -12,7 +12,7 @@ class CatalogClient
     message = rejection_message(period:, hotel:, room:)
     return Result.success(true) if message.nil?
 
-    Result.failure(code: "invalid_parameter", message:, request_id:)
+    CatalogErrors::INVALID_PARAMETER.failure(request_id:, message:)
   end
 
   private
@@ -46,20 +46,18 @@ class CatalogClient
   def invalid_period(period)
     return if periods.include?(period)
 
-    "Invalid period. Must be one of: #{periods.join(', ')}."
+    CatalogErrors.invalid_period(periods)
   end
 
-  # Hotels and rooms can grow past the seeded list, so the message does not
-  # name the current values.
   def invalid_hotel(hotel)
     return if hotels.include?(hotel)
 
-    "Invalid hotel."
+    CatalogErrors::INVALID_HOTEL
   end
 
   def invalid_room(room)
     return if rooms.include?(room)
 
-    "Invalid room."
+    CatalogErrors::INVALID_ROOM
   end
 end

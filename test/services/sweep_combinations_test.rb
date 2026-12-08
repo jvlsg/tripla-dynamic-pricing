@@ -105,7 +105,7 @@ class SweepCombinationsTest < ActiveSupport::TestCase
     engine = recording_engine(
       calls,
       outcomes: [
-        Result.failure(code: "engine_timeout", message: "timed out", request_id: nil),
+        Result.failure(code: EngineErrors::TIMEOUT.code, message: "timed out", request_id: nil),
         rates_for(@summer, 17_000)
       ]
     )
@@ -131,7 +131,7 @@ class SweepCombinationsTest < ActiveSupport::TestCase
       if first.period == "Summer"
         build_rates.call(first, 15_000)
       else
-        Result.failure(code: "engine_error", message: "down", request_id: nil)
+        Result.failure(code: EngineErrors::INTERNAL_ERROR.code, message: "down", request_id: nil)
       end
     end
 
@@ -149,7 +149,7 @@ class SweepCombinationsTest < ActiveSupport::TestCase
   end
 
   test "a failed tick leaves a still-fresh Calculation available to readers" do
-    failure = Result.failure(code: "engine_timeout", message: "timed out", request_id: nil)
+    failure = Result.failure(code: EngineErrors::TIMEOUT.code, message: "timed out", request_id: nil)
     engine = recording_engine([], outcomes: [failure, failure])
 
     travel_to(@now) do
@@ -171,7 +171,7 @@ class SweepCombinationsTest < ActiveSupport::TestCase
       if combinations.first.period == "Summer"
         build_rates.call(combinations.first, 15_000)
       else
-        Result.failure(code: EngineClient::BUDGET_SPENT, message: "spent", request_id: nil)
+        Result.failure(code: EngineErrors::BUDGET_SPENT.code, message: "spent", request_id: nil)
       end
     end
 
@@ -194,11 +194,7 @@ class SweepCombinationsTest < ActiveSupport::TestCase
     engine = Object.new
     engine.define_singleton_method(:list_rates) do |combinations, **|
       calls << combinations
-      Result.failure(
-        code: "engine_unavailable",
-        message: EngineClient::MESSAGES.fetch("engine_unavailable"),
-        request_id: nil
-      )
+      EngineErrors::UNAVAILABLE.failure(request_id: nil)
     end
 
     travel_to(@now) do

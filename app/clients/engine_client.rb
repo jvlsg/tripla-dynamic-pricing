@@ -7,17 +7,6 @@
 class EngineClient
   Rate = Data.define(:period, :hotel, :room, :rate)
 
-  # Not an HTTP status. The miss path turns it into rate_pending. The sweep
-  # stops the tick. Neither caller counts a send this client refused.
-  BUDGET_SPENT = "budget_spent"
-
-  MESSAGES = {
-    "engine_timeout" => "The pricing model did not respond in time.",
-    "engine_error" => "The pricing model could not calculate a rate for this request.",
-    "engine_unavailable" => "The pricing model is temporarily unavailable, so no new rate was requested.",
-    BUDGET_SPENT => "The Engine request budget is spent, so no new rate was requested."
-  }.freeze
-
   # Timeouts are a late or absent response. Everything else that never yields
   # an HTTP status is a connection failure.
   TIMEOUTS = [Timeout::Error, Errno::ETIMEDOUT].freeze
@@ -60,23 +49,19 @@ class EngineClient
     attributes = build_engine_attributes_for(combinations)
     raise ArgumentError, "at least one combination is required" if attributes.empty?
 
-    return failure("engine_unavailable", request_id) if @breaker.open?
-    return failure(BUDGET_SPENT, request_id) if @rate_limiter.rate_limited?
+    return EngineErrors::UNAVAILABLE.failure(request_id:) if @breaker.open?
+    return EngineErrors::BUDGET_SPENT.failure(request_id:) if @rate_limiter.rate_limited?
 
     result = @breaker.run do
       @rate_limiter.record_send
       request_rates(attributes, timeout_seconds, request_id)
     end
-    return failure("engine_unavailable", request_id) if result.nil?
+    return EngineErrors::UNAVAILABLE.failure(request_id:) if result.nil?
 
     result
   end
 
   private
-
-  def failure(code, request_id)
-    Result.failure(code: code, message: MESSAGES.fetch(code), request_id: request_id)
-  end
 
   def required(value, name)
     stripped = value.to_s.strip
@@ -110,13 +95,13 @@ class EngineClient
     rates_result(response, request_id, attributes)
   rescue *TIMEOUTS => error
     log_transport("engine timeout", error, request_id)
-    failure("engine_timeout", request_id)
+    EngineErrors::TIMEOUT.failure(request_id:)
   rescue *CONNECTION_ERRORS => error
     log_transport("engine connection failed", error, request_id)
-    failure("engine_error", request_id)
+    EngineErrors::INTERNAL_ERROR.failure(request_id:)
   rescue JSON::ParserError => error
     log_transport("engine response unreadable", error, request_id)
-    failure("engine_error", request_id)
+    EngineErrors::INTERNAL_ERROR.failure(request_id:)
   end
 
   def post(attributes, timeout_seconds)
@@ -148,22 +133,22 @@ class EngineClient
   # one Combination whose rates name some other triple fails the same way.
   # A shorter list of valid rates is still a success.
   def rates_result(response, request_id, attributes)
-    return failure("engine_error", request_id) unless response.success?
+    return EngineErrors::INTERNAL_ERROR.failure(request_id:) unless response.success?
 
     body = response.parsed_response
-    return failure("engine_error", request_id) unless body.is_a?(Hash) && body["rates"].is_a?(Array)
-    return failure("engine_error", request_id) if body["rates"].empty?
+    return EngineErrors::INTERNAL_ERROR.failure(request_id:) unless body.is_a?(Hash) && body["rates"].is_a?(Array)
+    return EngineErrors::INTERNAL_ERROR.failure(request_id:) if body["rates"].empty?
 
     rates = []
     body["rates"].each do |entry|
       rate = rate_from(entry)
-      return failure("engine_error", request_id) if rate.nil?
+      return EngineErrors::INTERNAL_ERROR.failure(request_id:) if rate.nil?
 
       rates << rate
     end
 
     if attributes.one? && rates.none? { |rate| names?(rate, attributes.first) }
-      return failure("engine_error", request_id)
+      return EngineErrors::INTERNAL_ERROR.failure(request_id:)
     end
 
     Result.success(rates)
