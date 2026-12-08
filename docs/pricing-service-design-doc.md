@@ -32,7 +32,7 @@ Our Data and AI team built the `Pricing Engine` a powerful model to handle this,
 | Period                      | Season: `Summer`, `Autumn`, `Winter`, `Spring`.                                                                                                                     |
 | Combination                 | One Engine triple `(period, hotel, room)`. `room` is a room type (`SingletonRoom`, `BooleanTwin`, `RestfulKing`), not a physical door. The catalog is the 36-row cartesian product. |
 | Calculation                 | A price for a Combination: the price string, when this Service accepted it, and when it expires.                                                        |
-| Price, or `rate`            | The price string on a Calculation (the Engine returns `"15000"`). This is not an Engine request rate.                                                              |
+| Price, or `rate`            | The integer amount on a Calculation. The Engine may send it as a string of digits (`"15000"`). The HTTP body renders that integer as a string. This is not an Engine request rate. |
 | Engine request budget       | How many `POST /pricing` calls this Service sends per period. Two Pause actions in Redis. Not the price.                                                            |
 
 ## 5. Requirements and Scope
@@ -124,7 +124,7 @@ History volume tracks the same set. A 5-minute series is 288 rows per Combinatio
 
 Every option below does the following.
 
-- Persist each successful Calculation, including when the price string is unchanged. `calculated_at` is when this Service accepts the response, in UTC. The Engine payload has no timestamp. `expires_at` is `calculated_at` plus 5 minutes. The served price is the newest Calculation with `expires_at` in the future. A newer one replaces it immediately.
+- Persist each successful Calculation, including when the amount is unchanged. `calculated_at` is when this Service accepts the response, in UTC. The Engine payload has no timestamp. `expires_at` is `calculated_at` plus 5 minutes. The served price is the newest Calculation with `expires_at` in the future. A newer one replaces it immediately.
 - Serve reads from any number of web processes. Concurrent sync misses for one Combination share a Redis lock so the miss budget is spent once. The cron does not take that lock.
 - On repeated Engine failures, one Stoplight breaker stops both workloads until the cool-off passes. Both workloads share one failure count.
 
@@ -252,7 +252,7 @@ Required query parameters: `period`, `hotel`, `room`. A stored Calculation still
 
 `error` is on every non-200. 
 
-`last_expired_rate` is on `rate_pending`, `engine_unavailable`, `engine_timeout`, and `engine_error` if a previous Calculation isavailable, and omitted otherwise. Its `expires_at` is in the past. 
+`last_expired_rate` is on `rate_pending`, `engine_unavailable`, `engine_timeout`, `engine_error`, and `lock_timeout` if a previous Calculation is available, and omitted otherwise. Its `expires_at` is in the past. 
 
 We leave up to the Frontend the decision of whether or not to display this expired rate.
 
@@ -289,8 +289,9 @@ The status and `Retry-After` are unchanged by its presence. `missing_parameter` 
 | 400 | `invalid_parameter` | Invalid period. Must be one of: Summer, Autumn, Winter, Spring. | Names the rejected field and its allowlist. |
 | 503 | `rate_pending` | No current rate for this room yet. It is queued for the next refresh. | No fresh Calculation, and this request does not call the Engine. `Retry-After` is set. |
 | 503 | `engine_unavailable` | The pricing model is temporarily unavailable, so no new rate was requested. | The circuit breaker is open. `Retry-After` is set. |
-| 504 | `engine_timeout` | The pricing model did not respond in time. | The synchronous call did not finish in time. |
-| 502 | `engine_error` | The pricing model could not calculate a rate for this request. | The Engine returned an error on the synchronous call. |
+| 504 | `engine_timeout` | The pricing model did not respond in time. | The synchronous call went out and did not finish in time. |
+| 502 | `engine_error` | The pricing model could not calculate a rate for this request. | The synchronous call went out and did not yield a usable rate. |
+| 504 | `lock_timeout` | This room is already being priced, and that attempt did not finish in time. | A waiter reached the sync timeout without a shared outcome. The Engine was not called. `Retry-After` is the sync timeout. |
 
 #### `GET /api/v1/pricing/history`
 
@@ -352,7 +353,7 @@ Unique index on `(hotel, room, period)`.
 | Column | Notes |
 | --- | --- |
 | `combination_id` | |
-| `rate` | Price string, stored as the Engine sent it. |
+| `rate` | Integer amount accepted from the Engine. |
 | `calculated_at` | UTC. When this Service accepted the response. |
 | `expires_at` | `calculated_at` + 5 minutes. |
 
@@ -389,35 +390,38 @@ The process refuses to boot when the two caps sum to more than 1,000. The caps a
 
 ### Miss-path lock
 
-Redis lock per Combination, taken only by the sync path. The winner sends one POST and records the outcome (the new Calculation, or the error code). Other misses already waiting block until that outcome appears, or until the 2-second sync timeout, and return the same result. The lock expires after 2 seconds so a crashed winner does not stick. The cron never acquires it. A sweep and a miss may both send for the same Combination; they spend different budgets.
+Redis lock per Combination, taken only by the sync path. The winner asks the Engine client and records the outcome (the new Calculation, or the error code). Other misses already waiting block until that outcome appears, or until the 2-second sync timeout, and return the same result. A waiter that reaches the timeout without a shared outcome never called the Engine. That response is `lock_timeout`, and `Retry-After` is the sync timeout. The lock expires after 2 seconds so a crashed winner does not stick. The cron never acquires it. A sweep and a miss may both send for the same Combination; they spend different budgets.
 
 ### Request path (`GET /api/v1/pricing`)
 
 1. Validate `period`, `hotel`, and `room` against the seeded Combinations. Invalid or blank parameters return the 400s above. They do not update `last_queried_at`.
 2. Set `last_queried_at` to now.
-3. If a Calculation has `expires_at` in the future, return 200 with the newest one.
-4. If the breaker is open, return `engine_unavailable`. `Retry-After` is the remaining cool-off. Attach `last_expired_rate` when an older Calculation exists.
-5. If the miss Pause action is blocked, return `rate_pending`. `Retry-After` is the seconds until the next sweep. Attach `last_expired_rate` when one exists. Do not send.
-6. Otherwise take the lock. The winner checks the miss budget again, sends one triple, and counts the send when the POST goes out. Waiters share that outcome. Success inserts a Calculation and returns 200. Timeout returns `engine_timeout`. A non-success response returns `engine_error`.
+3. If a Calculation has `expires_at` in the future, return 200 with the newest one. This happens before the lock, including while the breaker is open or the miss budget is spent.
+4. Take the lock. The winner re-reads freshness and returns that Calculation when one is now current, without asking the client.
+5. The winner asks the Engine client. The client checks the shared breaker and the miss Pause action, then either posts one triple or returns a failure. The miss path does not check the breaker, check the budget, or count the send.
+   - An open breaker, including one that opens as the send starts, is `engine_unavailable`. Nothing is posted and the send is not counted. `Retry-After` is the remaining cool-off, read after this failure is known.
+   - A spent miss budget is `budget_spent` from the client. That code is not an HTTP status. The miss path responds `rate_pending`. Nothing is posted. The allowance does not trickle back during the block.
+   - Success is a list of rates. The miss path stores the integer for the matching triple. A list that does not contain that Combination is `engine_error`.
+   - `engine_timeout` means the call went out and did not finish. `engine_error` means the call went out and did not yield a usable rate.
+6. Waiters share that outcome. A waiter that reaches the sync timeout without a shared outcome never called the Engine. The response is `lock_timeout`. `Retry-After` is the sync timeout in seconds. Holding the lock does not by itself cause a POST.
 
 ### Cron
 
 Every refresh interval, default 4 minutes:
 
-1. If the breaker is open, send nothing.
-2. Load Combinations with `last_queried_at` inside the relevancy window (default 30 minutes). An empty set sends nothing.
-3. Batch that set into POSTs of at most the batch size (default 36). At today's catalog that is one POST per tick, 360 sends a day, inside the default cron cap of 800.
-4. Before each POST, check the cron Pause action. When it is blocked, stop the tick. Count a send when the POST goes out. Wait up to the cron timeout (default 10 seconds).
-5. Store a Calculation for each price in a successful body.
-6. A failed batch is sent once more. That retry is its own send and counts against the cron cap and the breaker. The sync path does not retry. The HTTP client does not retry on its own.
+1. Load Combinations with `last_queried_at` inside the relevancy window (default 30 minutes). An empty set sends nothing. The client is not asked.
+2. Otherwise ask the Engine client per batch of at most the batch size (default 36). At today's catalog that is one POST per tick, 360 sends a day, inside the default cron cap of 800. The client spends the cron Pause action and uses the breaker named `engine`. The sweep does not check the breaker, check the budget, or count the send. Each ask waits up to the cron timeout (default 10 seconds).
+3. `engine_unavailable` or `budget_spent` stops the tick. Nothing is posted for a refusal, and the sweep does not count it. Combinations already stored on that tick stay stored.
+4. Success stores each matched integer rate, including when the amount is unchanged. A shorter list of valid rates is still a success.
+5. Another failure retries that batch once. That retry is its own client call. A send counts only when the client posts, including a timeout or an error response. The sync path does not retry. The HTTP client does not retry on its own.
 
 ### Circuit breaker
 
-[Stoplight](https://github.com/bolshakov/stoplight) with Redis as the data store. The Breaker is shared by the cron and the miss path, so both workloads increment the same failure count.
+[Stoplight](https://github.com/bolshakov/stoplight) with Redis as the data store, named `engine`. The Engine client runs every send through it. The miss path and the sweep do not check the light themselves. Both workloads increment the same failure count.
 
-A failed send is a timeout, a connection error, or a non-success HTTP status. Five consecutive failed sends open the light. A successful send resets the count. Cool-off is 5 minutes. While the light is open, neither workload sends, and a short-circuit does not count against Pause. Stoplight's own cool-off transition applies. We do not keep a second counter.
+A failed send is a timeout, a connection error, a non-success HTTP status, or a body that is not a list of valid rates. Five consecutive failed sends open the light. A successful send resets the count. A timeout and an `engine_error` count the same. Cool-off is 5 minutes. While the light is open, the client posts nothing and does not spend a Pause action, including when the light opens as the send starts. Stoplight's own cool-off transition applies. We do not keep a second counter.
 
-A 2xx that omits a triple we asked for has no designed branch. User input is validated against `combinations` before a sync send, and the cron only sends rows from that table.
+A request for one Combination whose rates name a different triple is `engine_error` for the whole call. A shorter list of valid rates is still a success, and the caller stores the entries it can match. One invalid entry fails the whole call. The client does not return the valid entries and drop the rest.
 
 ### Engine request budgeting
 
@@ -425,7 +429,7 @@ A 2xx that omits a triple we asked for has no designed branch. User input is val
 
 Each action has one check: `period_seconds` 86400 and `block_ttl` 86400, and one global identifier. The cap is the token's, not a per-Combination cap. Tripping `max_allowed` blocks that action until `block_ttl` ends. The allowance does not trickle back during the block. Defaults are 800 (cron) and 200 (miss), from the config above.
 
-Increment when a POST is sent, including a timeout or an error response, because the Engine counts requests it receives. A breaker short-circuit sends nothing and increments nothing.
+The Engine client increments when a POST is sent, including a timeout or an error response, because the Engine counts requests it receives. An open breaker or a spent budget sends nothing and increments nothing. The miss path and the sweep do not count a send the client refused. A spent budget is `budget_spent` from the client. That code is not an HTTP status.
 
 There is no traffic trace in the assignment. The miss cap is what stops a cold crawl from spending the day.
 
@@ -442,7 +446,7 @@ No sampling. The history route returns stored rows newest first, default `limit`
 - A fresh Calculation is served even when a later refresh fails.
 - The only automatic retry is the cron's single extra POST of a failed batch. Each of those POSTs counts.
 - Two successful sends for the same Combination insert two Calculations. The newest `calculated_at` inside the window is the one served.
-- `rate_pending` and `engine_unavailable` are the responses that mean this request did not call the Engine. `engine_timeout` and `engine_error` mean it did.
+- `rate_pending`, `engine_unavailable`, and `lock_timeout` are the responses that mean this request did not call the Engine. `engine_timeout` and `engine_error` mean it did.
 
 ## 10. Security, Privacy, and Compliance
 

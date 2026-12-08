@@ -3,4 +3,11 @@
 require_relative "../config/environment"
 require "solid_queue/cli"
 
+# `bin/rails server` attaches a stdout appender after boot. This process does
+# not, so development would otherwise only write log/development.log. Production
+# already logs to stdout; don't add a second copy.
+unless SemanticLogger.appenders.console_output?
+  SemanticLogger.add_appender(io: $stdout, formatter: :json)
+end
+
 SolidQueue::Cli.start(ARGV)

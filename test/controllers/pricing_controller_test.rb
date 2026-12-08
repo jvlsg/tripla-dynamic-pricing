@@ -91,7 +91,7 @@ class Api::V1::PricingControllerTest < ActionDispatch::IntegrationTest
       expires_at: Time.utc(2026, 11, 29, 8, 55, 0)
     )
 
-    %w[missing_parameter invalid_parameter].each do |code|
+    ["missing_parameter", CatalogErrors::INVALID_PARAMETER.code].each do |code|
       result = Result.failure(code:, message: "fixture", request_id: "req")
       with_pricing_service(result, last_expired_rate: snapshot) do |service|
         get api_v1_pricing_url, params: SUMMER
@@ -104,8 +104,8 @@ class Api::V1::PricingControllerTest < ActionDispatch::IntegrationTest
   end
 
   test "engine_unavailable Retry-After is the remaining cool-off with or without last_expired_rate" do
-    message = PricingService::ENGINE_UNAVAILABLE
-    result = Result.failure(code: "engine_unavailable", message:, request_id: "req")
+    message = EngineErrors::UNAVAILABLE.message
+    result = Result.failure(code: EngineErrors::UNAVAILABLE.code, message:, request_id: "req")
     snapshot = rate_snapshot(
       rate: 14_000,
       calculated_at: Time.utc(2026, 11, 29, 8, 50, 0),
@@ -121,7 +121,34 @@ class Api::V1::PricingControllerTest < ActionDispatch::IntegrationTest
       assert_response :service_unavailable
       assert_equal remaining, Integer(response.get_header("Retry-After"))
       body = JSON.parse(response.body)
-      assert_equal [message, "engine_unavailable", "req"], body["error"].values_at("message", "code", "request_id")
+      assert_equal [message, EngineErrors::UNAVAILABLE.code, "req"], body["error"].values_at("message", "code", "request_id")
+      if expired
+        assert_equal "14000", body.dig("last_expired_rate", "rate")
+      else
+        refute body.key?("last_expired_rate")
+      end
+    end
+  end
+
+  test "lock_timeout Retry-After is the sync timeout with or without last_expired_rate" do
+    seconds = Pricing::Settings.current.sync_timeout_seconds
+    message = "This room is already being priced, and that attempt did not finish in time."
+    result = Result.failure(code: "lock_timeout", message:, request_id: "req")
+    snapshot = rate_snapshot(
+      rate: 14_000,
+      calculated_at: Time.utc(2026, 11, 29, 8, 50, 0),
+      expires_at: Time.utc(2026, 11, 29, 8, 55, 0)
+    )
+
+    [snapshot, nil].each do |expired|
+      with_pricing_service(result, last_expired_rate: expired) do
+        get api_v1_pricing_url, params: SUMMER
+      end
+
+      assert_response :gateway_timeout
+      assert_equal seconds, Integer(response.get_header("Retry-After"))
+      body = JSON.parse(response.body)
+      assert_equal [message, "lock_timeout", "req"], body["error"].values_at("message", "code", "request_id")
       if expired
         assert_equal "14000", body.dig("last_expired_rate", "rate")
       else

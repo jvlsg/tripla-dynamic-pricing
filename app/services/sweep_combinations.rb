@@ -1,15 +1,13 @@
 # One cron tick: refresh Combinations queried inside the relevancy window.
-# Shares the Engine breaker with the miss path; spends the cron Pause budget.
+# Asks the Engine client per batch. The client spends the cron Pause action
+# and the shared breaker. This job does not check either, and it does not
+# count a send the client refused.
 class SweepCombinations
   def initialize(
-    engine: EngineClient.new,
-    breaker: EngineBreaker.current,
-    rate_limiter: CalculationCronRateLimiter.current,
+    engine: EngineClient.for_sweep,
     settings: Pricing::Settings.current
   )
     @engine = engine
-    @breaker = breaker
-    @rate_limiter = rate_limiter
     @settings = settings
   end
 
@@ -19,14 +17,6 @@ class SweepCombinations
 
   def call
     relevant = relevant_combinations(@settings.relevancy_minutes)
-
-    if @breaker.open?
-      Rails.logger.error(
-        "sweep skipped: breaker open",
-        relevant_count: relevant.size
-      )
-      return
-    end
 
     if relevant.empty?
       Rails.logger.info(
@@ -39,7 +29,7 @@ class SweepCombinations
     case send_batches(relevant)
     when "cron_cap"
       Rails.logger.warn(
-        "sweep stopped: cron cap",
+        "sweep stopped: cron rate limited",
         relevant_count: relevant.size
       )
     when "breaker"
@@ -63,32 +53,35 @@ class SweepCombinations
   end
 
   # Returns "breaker", "cron_cap", or nil when the tick finishes the set.
+  # engine_unavailable and a spent cron budget stop the tick. Another failure
+  # retries that batch once.
   def send_batches(relevant)
     relevant.each_slice(@settings.batch_size) do |batch|
-      return "cron_cap" if @rate_limiter.rate_limited?
-
       stored = false
       last_failure = nil
 
       (0..@settings.retries_per_batch).each do
-        return "cron_cap" if @rate_limiter.rate_limited?
+        result = @engine.list_rates(
+          batch,
+          timeout_seconds: @settings.cron_timeout_seconds,
+          request_id: nil
+        )
 
-        result = post_batch(batch)
-        case result
-        when nil
-          return "breaker"
-        when Result::Failure
-          last_failure = result
-          Rails.logger.warn(
-            "sweep batch attempt failed",
-            code: result.code,
-            combination_ids: batch.map(&:id)
-          )
-        when Result::Success
+        if result.success?
           store_rates(batch, result.value)
           stored = true
           break
         end
+
+        return "cron_cap" if result.code == EngineErrors::BUDGET_SPENT.code
+        return "breaker" if result.code == EngineErrors::UNAVAILABLE.code
+
+        last_failure = result
+        Rails.logger.warn(
+          "sweep batch attempt failed",
+          code: result.code,
+          combination_ids: batch.map(&:id)
+        )
       end
 
       next if stored
@@ -104,22 +97,9 @@ class SweepCombinations
     nil
   end
 
-  # Nil when the shared breaker short-circuits. Otherwise the Engine Result.
-  def post_batch(batch)
-    @breaker.run do
-      @rate_limiter.record_send
-      @engine.fetch(batch, timeout_seconds: @settings.cron_timeout_seconds, request_id: nil)
-    end
-  end
-
-  def store_rates(batch, value)
-    if value.is_a?(String)
-      store_rate(batch.first, value)
-      return
-    end
-
+  def store_rates(batch, rates)
     by_key = batch.index_by { |combination| [combination.period, combination.hotel, combination.room] }
-    Array(value).each do |entry|
+    rates.each do |entry|
       combination = by_key[[entry.period, entry.hotel, entry.room]]
       next unless combination
 
@@ -128,9 +108,6 @@ class SweepCombinations
   end
 
   def store_rate(combination, rate)
-    parsed = Integer(rate, exception: false)
-    return if parsed.nil?
-
-    combination.calculations.create!(rate: parsed, calculated_at: Time.current.utc)
+    combination.calculations.create!(rate: rate, calculated_at: Time.current.utc)
   end
 end

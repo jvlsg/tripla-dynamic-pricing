@@ -27,4 +27,14 @@ class ActiveSupport::TestCase
   ensure
     limiter.checks = original
   end
+
+  # Records threshold failures on the shared Stoplight. Does not spend a Pause action.
+  def force_open_engine_breaker
+    light = Stoplight(EngineBreaker::NAME)
+    Pricing::Settings.current.breaker_threshold.times do
+      light.run { raise "failed send" }
+    rescue StandardError
+      nil
+    end
+  end
 end

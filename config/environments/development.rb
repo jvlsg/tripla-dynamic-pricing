@@ -43,10 +43,15 @@ Rails.application.configure do
   config.active_record.migration_error = :page_load
 
   # Highlight code that triggered database queries in logs.
-  config.active_record.verbose_query_logs = true
+  config.active_record.verbose_query_logs = false
 
   # Highlight code that enqueued background job in logs.
-  config.active_job.verbose_enqueue_logs = true
+  config.active_job.verbose_enqueue_logs = false
+
+  $stdout.sync = true
+  config.rails_semantic_logger.format = :json
+  config.semantic_logger.add_appender(file_name: "log/development.log", formatter: :json)
+
 
   # Solid Queue shares the primary Postgres with Combinations and Calculations.
   # The cron process runs bin/jobs; the web process does not.
