@@ -1,8 +1,5 @@
-#!/bin/bash -e
+#!/bin/sh -e
 
-# If running the rails server then create or migrate existing database
-if [ "${1}" == "./bin/rails" ] && [ "${2}" == "server" ]; then
-  ./bin/rails db:prepare
-fi
-
+# Migrations run in the dedicated migrate compose service. The web server and
+# the cron process do not prepare the database themselves.
 exec "${@}"

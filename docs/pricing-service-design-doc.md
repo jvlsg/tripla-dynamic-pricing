@@ -377,7 +377,7 @@ Read at boot from the environment. Defaults:
 | --- | --- |
 | Cron Pause cap | 800 sends / 24h |
 | Miss Pause cap | 200 sends / 24h |
-| Refresh interval | 240 seconds |
+| Refresh interval | 4 minutes |
 | Relevancy | 30 minutes |
 | Sync timeout | 2 seconds |
 | Cron timeout | 10 seconds |

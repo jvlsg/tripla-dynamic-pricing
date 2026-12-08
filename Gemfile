@@ -22,6 +22,10 @@ gem "stoplight", "5.8.3"
 # Use the Puma web server [https://github.com/puma/puma]
 gem "puma", ">= 5.0"
 
+# Jobs backend in Postgres with Combinations and Calculations. The cron
+# process runs bin/jobs; the web process does not.
+gem "solid_queue", "~> 1.1"
+
 # Replaces Rails.logger. 5.x needs Rails 7.2; this app is 7.1.
 gem "rails_semantic_logger", "~> 4.20"
 
@@ -63,4 +67,3 @@ group :development do
   # Live reloading for development
   gem "listen", "~> 3.3"
 end
-

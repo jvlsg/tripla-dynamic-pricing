@@ -55,4 +55,7 @@ Rails.application.configure do
 
   # Raise error when a before_action's only/except options reference missing actions
   config.action_controller.raise_on_missing_callback_actions = true
+
+  # Jobs run in-process. The suite does not start bin/jobs or the web server.
+  config.active_job.queue_adapter = :test
 end
