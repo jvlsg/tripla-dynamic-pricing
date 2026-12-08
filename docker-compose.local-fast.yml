@@ -1,0 +1,26 @@
+# Local-only overrides that shrink Pause / breaker / refresh windows.
+# Do not use in production. Knobs are read at boot — recreate web + cron after edits.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.local-fast.yml up -d --build
+#
+# Hard rule: CRON_PAUSE_CAP + MISS_PAUSE_CAP <= 1000.
+# Calculation freshness stays hardcoded at 5 minutes; scenarios SQL-backdate expires_at.
+
+x-local-fast-env: &local-fast-env
+  REFRESH_INTERVAL_MINUTES: "1"
+  RELEVANCY_MINUTES: "2"
+  BREAKER_THRESHOLD: "3"
+  BREAKER_COOL_OFF_MINUTES: "1"
+  MISS_PAUSE_CAP: "5"
+  CRON_PAUSE_CAP: "50"
+  SYNC_TIMEOUT_SECONDS: "2"
+  CRON_TIMEOUT_SECONDS: "5"
+
+services:
+  interview-dev:
+    environment:
+      <<: *local-fast-env
+
+  interview-cron:
+    environment:
+      <<: *local-fast-env
