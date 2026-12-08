@@ -1,5 +1,5 @@
-# Recurring refresh tick scheduled by Solid Queue. Logs each run with the
-# configured refresh interval.
+# Recurring refresh tick. Loads recently queried Combinations and refreshes
+# them through the shared Engine budget and breaker.
 class SweepCombinationsJob < ApplicationJob
   queue_as :default
 
@@ -9,6 +9,6 @@ class SweepCombinationsJob < ApplicationJob
       "scheduled sweep run",
       refresh_interval_minutes: interval
     )
+    SweepCombinations.call
   end
 end
-

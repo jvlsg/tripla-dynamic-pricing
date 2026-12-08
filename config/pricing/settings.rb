@@ -13,7 +13,8 @@ module Pricing
       cron_timeout_seconds: ["CRON_TIMEOUT_SECONDS", 10],
       breaker_threshold: ["BREAKER_THRESHOLD", 5],
       breaker_cool_off_minutes: ["BREAKER_COOL_OFF_MINUTES", 5],
-      batch_size: ["BATCH_SIZE", 36]
+      batch_size: ["BATCH_SIZE", 36],
+      retries_per_batch: ["RETRIES_PER_BATCH", 1]
     }.freeze
 
     class Invalid < StandardError; end
