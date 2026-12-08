@@ -7,7 +7,7 @@ module Pricing
     KEYS = {
       cron_pause_cap: ["CRON_PAUSE_CAP", 800],
       miss_pause_cap: ["MISS_PAUSE_CAP", 200],
-      refresh_interval_seconds: ["REFRESH_INTERVAL_SECONDS", 240],
+      refresh_interval_minutes: ["REFRESH_INTERVAL_MINUTES", 4],
       relevancy_minutes: ["RELEVANCY_MINUTES", 30],
       sync_timeout_seconds: ["SYNC_TIMEOUT_SECONDS", 2],
       cron_timeout_seconds: ["CRON_TIMEOUT_SECONDS", 10],

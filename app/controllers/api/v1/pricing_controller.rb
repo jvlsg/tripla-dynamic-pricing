@@ -36,7 +36,7 @@ class Api::V1::PricingController < ApplicationController
   def apply_retry_after(failure, service)
     seconds = case failure.code
     when "rate_pending"
-      interval = Pricing::Settings.current.refresh_interval_seconds
+      interval = Pricing::Settings.current.refresh_interval_minutes * 60
       interval - (Time.current.to_i % interval)
     when "engine_unavailable"
       service.circuit_breaker_retry_after

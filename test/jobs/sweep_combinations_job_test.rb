@@ -1,4 +1,5 @@
 require "test_helper"
+require "fugit"
 
 class SweepCombinationsJobTest < ActiveSupport::TestCase
   test "an in-process run completes when no Combination is due" do
@@ -19,10 +20,10 @@ class SweepCombinationsJobTest < ActiveSupport::TestCase
     task = config.fetch(Rails.env).fetch("sweep_combinations")
 
     assert_equal "SweepCombinationsJob", task.fetch("class")
-    assert_equal(
-      "every #{Pricing::Settings.current.refresh_interval_seconds} seconds",
-      task.fetch("schedule")
-    )
+    minutes = Pricing::Settings.current.refresh_interval_minutes
+    schedule = task.fetch("schedule")
+    assert_equal "every #{minutes} minutes", schedule
+    assert_instance_of Fugit::Cron, Fugit.parse(schedule)
   end
 end
 

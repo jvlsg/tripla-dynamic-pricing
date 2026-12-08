@@ -1,8 +1,8 @@
-# Sweep cadence follows REFRESH_INTERVAL_SECONDS (default 240 = every 4 minutes).
+# Sweep cadence follows REFRESH_INTERVAL_MINUTES (default 4). Fugit reads this phrase directly.
 default: &default
   sweep_combinations:
     class: SweepCombinationsJob
-    schedule: "every <%= ENV.fetch('REFRESH_INTERVAL_SECONDS', '240').to_i %> seconds"
+    schedule: "every <%= Pricing::Settings.current.refresh_interval_minutes %> minutes"
 
 development:
   <<: *default

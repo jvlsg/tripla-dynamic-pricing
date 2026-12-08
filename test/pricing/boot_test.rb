@@ -95,12 +95,12 @@ class Pricing::BootTest < ActiveSupport::TestCase
 
   test "setting a knob in the environment changes the value the process runs with" do
     stdout, stderr, status = rails_runner(
-      { "REFRESH_INTERVAL_SECONDS" => "120" },
-      "print Rails.application.config.x.pricing.refresh_interval_seconds"
+      { "REFRESH_INTERVAL_MINUTES" => "2" },
+      "print Rails.application.config.x.pricing.refresh_interval_minutes"
     )
 
     assert status.success?, stderr
-    assert_equal "120", stdout.strip
+    assert_equal "2", stdout.strip
   end
 
   test "the suite stays on sqlite when DATABASE_URL points at postgres" do

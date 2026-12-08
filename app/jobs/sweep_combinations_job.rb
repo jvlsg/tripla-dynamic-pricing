@@ -4,10 +4,10 @@ class SweepCombinationsJob < ApplicationJob
   queue_as :default
 
   def perform
-    interval = Pricing::Settings.current.refresh_interval_seconds
+    interval = Pricing::Settings.current.refresh_interval_minutes
     Rails.logger.info(
       "scheduled sweep run",
-      refresh_interval_seconds: interval
+      refresh_interval_minutes: interval
     )
   end
 end

@@ -131,7 +131,7 @@ class Api::V1::PricingControllerTest < ActionDispatch::IntegrationTest
   end
 
   test "rate_pending Retry-After is the seconds until the next sweep" do
-    interval = Pricing::Settings.current.refresh_interval_seconds
+    interval = Pricing::Settings.current.refresh_interval_minutes * 60
     result = Result.failure(code: "rate_pending", message: "fixture", request_id: "req")
     boundary = sweep_boundary(Time.utc(2026, 11, 29, 9, 0, 0), interval)
 
