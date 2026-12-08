@@ -113,7 +113,7 @@ require_compose_up() {
   need_cmd curl
   need_cmd jq
   compose ps --status running --services 2>/dev/null | grep -qx 'interview-dev' \
-    || die "interview-dev is not running. Start with: docker compose -f docker-compose.yml -f docker-compose.local-fast.yml up -d --build"
+    || die "interview-dev is not running. Supported A–F bring-up: docker compose -f docker-compose.yml -f docker-compose.local-fast.yml up -d --build"
 }
 
 pricing_url() {
@@ -307,6 +307,8 @@ summarize_stampede() {
 boot_settings_hint() {
   observe "Boot knobs (from running interview-dev):"
   rails_runner "s=Pricing::Settings.current; puts({
+    rails_env: Rails.env,
+    force_ssl: Rails.application.config.force_ssl,
     miss_pause_cap: s.miss_pause_cap,
     cron_pause_cap: s.cron_pause_cap,
     refresh_interval_minutes: s.refresh_interval_minutes,
@@ -315,6 +317,7 @@ boot_settings_hint() {
     breaker_cool_off_minutes: s.breaker_cool_off_minutes,
     sync_timeout_seconds: s.sync_timeout_seconds
   }.inspect)" || warn "could not read settings via rails runner"
+  observe "A–F expect docker-compose.local-fast.yml (RAILS_ENV=production, tiny caps)."
 }
 
 scenario_banner() {

@@ -38,8 +38,9 @@ Rails.application.configure do
   # Can be used together with config.force_ssl for Strict-Transport-Security and secure cookies.
   # config.assume_ssl = true
 
-  # Force all access to the app over SSL, use Strict-Transport-Security, and use secure cookies.
-  config.force_ssl = true
+  # Force SSL in real deploys. Local compose (docker-compose.local-fast.yml) sets
+  # FORCE_SSL=false so HTTP on localhost:3000 works for integration scripts.
+  config.force_ssl = ENV.fetch("FORCE_SSL", "true") == "true"
 
   # One JSON object per line, on STDOUT and in the environment log file.
   $stdout.sync = true

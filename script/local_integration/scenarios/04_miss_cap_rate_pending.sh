@@ -14,7 +14,7 @@ scenario_banner "D" "Miss Pause cap → rate_pending"
 boot_settings_hint
 
 cap="$(rails_runner 'print Pricing::Settings.current.miss_pause_cap')"
-observe "Running miss_pause_cap=$cap (local-fast default is 5)"
+observe "Running miss_pause_cap=$cap (local-fast default is 3)"
 hint "If this is still 200, recreate with docker-compose.local-fast.yml so the cap is tiny."
 
 # Distinct triples so each cold miss can send without sharing a fresh row.
