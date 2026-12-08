@@ -134,9 +134,34 @@ class SweepCombinationsTest < ActiveSupport::TestCase
 
     assert_equal [@summer], calls.first
     assert_equal 2, calls.size
-    assert_equal [:check, :record, :check, :record], events
+    # Cap check before the batch, then again before each attempt.
+    assert_equal [:check, :check, :record, :check, :record], events
     assert_equal [17_000], @summer.calculations.order(:id).pluck(:rate)
   end
+
+
+  test "RETRIES_PER_BATCH 0 sends a failed batch only once" do
+    calls = []
+    engine = Object.new
+    engine.define_singleton_method(:fetch) do |combinations, **|
+      calls << combinations
+      Result.failure(code: "engine_timeout", message: "timed out", request_id: nil)
+    end
+
+    travel_to(@now) do
+      @summer.update!(last_queried_at: @now)
+      SweepCombinations.call(
+        engine:,
+        breaker: allowing_breaker,
+        rate_limiter: allowing_limiter,
+        settings: settings_with(retries_per_batch: 0)
+      )
+    end
+
+    assert_equal 1, calls.size
+    assert_equal 0, @summer.calculations.count
+  end
+
 
   test "a successful batch stays stored when a later batch fails after retry" do
     calls = []

@@ -19,21 +19,40 @@ class SweepCombinations
 
   def call
     relevant = relevant_combinations(@settings.relevancy_minutes)
-    stopped_by = nil
 
     if @breaker.open?
-      stopped_by = "breaker"
-    elsif relevant.empty?
-      stopped_by = nil
-    else
-      stopped_by = send_batches(relevant)
+      Rails.logger.error(
+        "sweep skipped: breaker open",
+        relevant_count: relevant.size
+      )
+      return
     end
 
-    Rails.logger.info(
-      "sweep tick",
-      relevant_count: relevant.size,
-      stopped_by: stopped_by
-    )
+    if relevant.empty?
+      Rails.logger.info(
+        "sweep skipped: no relevant combinations",
+        relevant_count: 0
+      )
+      return
+    end
+
+    case send_batches(relevant)
+    when "cron_cap"
+      Rails.logger.warn(
+        "sweep stopped: cron cap",
+        relevant_count: relevant.size
+      )
+    when "breaker"
+      Rails.logger.error(
+        "sweep stopped: breaker open",
+        relevant_count: relevant.size
+      )
+    when nil
+      Rails.logger.info(
+        "sweep completed",
+        relevant_count: relevant.size
+      )
+    end
   end
 
   private
@@ -48,24 +67,38 @@ class SweepCombinations
     relevant.each_slice(@settings.batch_size) do |batch|
       return "cron_cap" if @rate_limiter.rate_limited?
 
-      result = post_batch(batch)
-      return "breaker" if result.nil?
+      stored = false
+      last_failure = nil
 
-      if result.failure?
-        Rails.logger.warn("sweep batch failed", code: result.code)
+      (0..@settings.retries_per_batch).each do
         return "cron_cap" if @rate_limiter.rate_limited?
 
-        retry_result = post_batch(batch)
-        return "breaker" if retry_result.nil?
-
-        if retry_result.failure?
-          Rails.logger.warn("sweep batch retry failed", code: retry_result.code)
-        else
-          store_rates(batch, retry_result.value)
+        result = post_batch(batch)
+        case result
+        when nil
+          return "breaker"
+        when Result::Failure
+          last_failure = result
+          Rails.logger.warn(
+            "sweep batch attempt failed",
+            code: result.code,
+            combination_ids: batch.map(&:id)
+          )
+        when Result::Success
+          store_rates(batch, result.value)
+          stored = true
+          break
         end
-      else
-        store_rates(batch, result.value)
       end
+
+      next if stored
+
+      Rails.logger.warn(
+        "sweep batch failed",
+        code: last_failure&.code,
+        combination_ids: batch.map(&:id),
+        message: last_failure&.message
+      )
     end
 
     nil
