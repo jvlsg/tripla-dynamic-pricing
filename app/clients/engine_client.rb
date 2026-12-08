@@ -1,15 +1,21 @@
-# POSTs combinations to the Engine. The base URL and token are read when the
-# client is built. The caller chooses the timeout in seconds. Each call is one POST.
+# Asks the Engine for rates. The caller chooses the timeout and which Pause
+# action this client spends. The shared breaker and that budget live here:
+# the client either posts or returns a failure. Callers branch on the Result.
 #
-# A finished call is the shared Result. One combination yields that rate string.
-# Several yield the rates. A timeout or a transport failure is a Failure; the
-# HTTP status stays in the log, not on that object.
+# A success is always a list of rates. Each amount is an integer. A string of
+# digits is accepted as that integer. One invalid entry fails the whole call.
 class EngineClient
   Rate = Data.define(:period, :hotel, :room, :rate)
 
+  # Not an HTTP status. The miss path turns it into rate_pending. The sweep
+  # stops the tick. Neither caller counts a send this client refused.
+  BUDGET_SPENT = "budget_spent"
+
   MESSAGES = {
     "engine_timeout" => "The pricing model did not respond in time.",
-    "engine_error" => "The pricing model could not calculate a rate for this request."
+    "engine_error" => "The pricing model could not calculate a rate for this request.",
+    "engine_unavailable" => "The pricing model is temporarily unavailable, so no new rate was requested.",
+    BUDGET_SPENT => "The Engine request budget is spent, so no new rate was requested."
   }.freeze
 
   # Timeouts are a late or absent response. Everything else that never yields
@@ -27,34 +33,50 @@ class EngineClient
     OpenSSL::SSL::SSLError
   ].freeze
 
-  def self.failure(code, request_id)
-    ::Result.failure(code: code, message: MESSAGES.fetch(code), request_id: request_id)
+  def self.for_miss
+    new(rate_limiter: CalculationMissRateLimiter.current)
   end
 
-  def initialize(base_url: ENV["RATE_API_URL"], token: ENV["RATE_API_TOKEN"])
+  def self.for_sweep
+    new(rate_limiter: CalculationCronRateLimiter.current)
+  end
+
+  def initialize(
+    base_url: ENV["RATE_API_URL"],
+    token: ENV["RATE_API_TOKEN"],
+    breaker: EngineBreaker.current,
+    rate_limiter:
+  )
     @base_url = required(base_url, "RATE_API_URL")
     @token = required(token, "RATE_API_TOKEN")
+    @breaker = breaker
+    @rate_limiter = rate_limiter
   end
 
-  def fetch(combinations, timeout_seconds:, request_id: nil)
+  # One Combination or several. Success holds a list of rates. An open breaker,
+  # including one that opens as this send starts, posts nothing and does not
+  # count. A spent budget is the same kind of refusal.
+  def list_rates(combinations, timeout_seconds:, request_id: nil)
     attributes = build_engine_attributes_for(combinations)
     raise ArgumentError, "at least one combination is required" if attributes.empty?
 
-    response = post(attributes, timeout_seconds)
-    log_response(response, request_id)
-    build_result(response, request_id, single: attributes.one?)
-  rescue *TIMEOUTS => error
-    log_transport("engine timeout", error, request_id)
-    self.class.failure("engine_timeout", request_id)
-  rescue *CONNECTION_ERRORS => error
-    log_transport("engine connection failed", error, request_id)
-    self.class.failure("engine_error", request_id)
-  rescue JSON::ParserError => error
-    log_transport("engine response unreadable", error, request_id)
-    self.class.failure("engine_error", request_id)
+    return failure("engine_unavailable", request_id) if @breaker.open?
+    return failure(BUDGET_SPENT, request_id) if @rate_limiter.rate_limited?
+
+    result = @breaker.run do
+      @rate_limiter.record_send
+      request_rates(attributes, timeout_seconds, request_id)
+    end
+    return failure("engine_unavailable", request_id) if result.nil?
+
+    result
   end
 
   private
+
+  def failure(code, request_id)
+    Result.failure(code: code, message: MESSAGES.fetch(code), request_id: request_id)
+  end
 
   def required(value, name)
     stripped = value.to_s.strip
@@ -82,6 +104,21 @@ class EngineClient
     { period: period, hotel: hotel, room: room }
   end
 
+  def request_rates(attributes, timeout_seconds, request_id)
+    response = post(attributes, timeout_seconds)
+    log_response(response, request_id)
+    rates_result(response, request_id, attributes)
+  rescue *TIMEOUTS => error
+    log_transport("engine timeout", error, request_id)
+    failure("engine_timeout", request_id)
+  rescue *CONNECTION_ERRORS => error
+    log_transport("engine connection failed", error, request_id)
+    failure("engine_error", request_id)
+  rescue JSON::ParserError => error
+    log_transport("engine response unreadable", error, request_id)
+    failure("engine_error", request_id)
+  end
+
   def post(attributes, timeout_seconds)
     HTTParty.post(
       pricing_url,
@@ -107,28 +144,59 @@ class EngineClient
     value
   end
 
-  def build_result(response, request_id, single:)
-    return self.class.failure("engine_error", request_id) unless response.success?
+  # Every entry has to be a rate. One bad entry fails the call. A request for
+  # one Combination whose rates name some other triple fails the same way.
+  # A shorter list of valid rates is still a success.
+  def rates_result(response, request_id, attributes)
+    return failure("engine_error", request_id) unless response.success?
 
     body = response.parsed_response
-    return self.class.failure("engine_error", request_id) unless body.is_a?(Hash) && body["rates"].is_a?(Array)
+    return failure("engine_error", request_id) unless body.is_a?(Hash) && body["rates"].is_a?(Array)
+    return failure("engine_error", request_id) if body["rates"].empty?
 
-    rates = rates_from(body["rates"])
-    return ::Result.success(rates) unless single
-    return self.class.failure("engine_error", request_id) unless rates.one?
+    rates = []
+    body["rates"].each do |entry|
+      rate = rate_from(entry)
+      return failure("engine_error", request_id) if rate.nil?
 
-    ::Result.success(rates.first.rate)
+      rates << rate
+    end
+
+    if attributes.one? && rates.none? { |rate| names?(rate, attributes.first) }
+      return failure("engine_error", request_id)
+    end
+
+    Result.success(rates)
   end
 
-  def rates_from(entries)
-    entries.filter_map do |entry|
-      next unless entry.is_a?(Hash)
+  def rate_from(entry)
+    return unless entry.is_a?(Hash)
 
-      period, hotel, room, rate = entry.values_at("period", "hotel", "room", "rate")
-      next if period.nil? || hotel.nil? || room.nil? || rate.nil?
+    period, hotel, room, amount = entry.values_at("period", "hotel", "room", "rate")
+    return if blank?(period) || blank?(hotel) || blank?(room)
 
-      Rate.new(period: period, hotel: hotel, room: room, rate: rate.is_a?(String) ? rate : rate.to_s)
+    parsed = integer_amount(amount)
+    return if parsed.nil?
+
+    Rate.new(period: period, hotel: hotel, room: room, rate: parsed)
+  end
+
+  def blank?(value)
+    value.nil? || (value.is_a?(String) && value.strip.empty?)
+  end
+
+  # A string of digits becomes that integer. A float, a blank, or trailing junk does not.
+  def integer_amount(value)
+    case value
+    when Integer
+      value unless value.negative?
+    when String
+      Integer(value, 10) if value.match?(/\A\d+\z/)
     end
+  end
+
+  def names?(rate, triple)
+    rate.period == triple[:period] && rate.hotel == triple[:hotel] && rate.room == triple[:room]
   end
 
   # One line per response. The status and reason phrase are the signal; the body is not.

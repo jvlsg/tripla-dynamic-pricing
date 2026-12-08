@@ -100,8 +100,14 @@ class CalculationMissLock
     end
   end
 
+  # The waiter never called the Engine. This is the lock giving up, not a send
+  # that went out and did not finish.
   def timeout_failure(request_id)
-    EngineClient.failure("engine_timeout", request_id)
+    Result.failure(
+      code: "lock_timeout",
+      message: "This room is already being priced, and that attempt did not finish in time.",
+      request_id: request_id
+    )
   end
 
   def log_joined(combination, result)

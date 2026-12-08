@@ -14,7 +14,7 @@ class CalculationMissLockTest < ActiveSupport::TestCase
   end
 
   test "overlapping misses for one combination share one post" do
-    with_winner_held_in_engine(Result.success("15000")) do |held|
+    with_winner_held_in_engine(rate_result) do |held|
       remaining_ms = redis.pttl(held.lock_key)
       assert_operator remaining_ms, :>, 1_000
       assert_operator remaining_ms, :<=, 2_000
@@ -31,20 +31,26 @@ class CalculationMissLockTest < ActiveSupport::TestCase
   end
 
   test "a waiter that reaches the sync timeout does not send" do
-    with_winner_held_in_engine(Result.success("15000")) do |held|
+    with_winner_held_in_engine(rate_result) do |held|
       held.start_waiter_and_block_until_it_waits
       travel_to(Time.current + Pricing::Settings.current.sync_timeout_seconds + 1)
       waiter = held.resume_waiter
 
       assert_equal [winner_call], held.fetch_calls
-      assert_equal ["engine_timeout", "The pricing model did not respond in time.", "waiter"],
+      assert_equal(
+        ["lock_timeout", "This room is already being priced, and that attempt did not finish in time.", "waiter"],
         [waiter.code, waiter.message, waiter.request_id]
+      )
       assert_operator redis.pttl(held.lock_key), :>, 0
     end
   end
 
   test "a waiter rebuilds the shared failure with its own request id" do
-    failure = EngineClient.failure("engine_error", "winner")
+    failure = Result.failure(
+      code: "engine_error",
+      message: "The pricing model could not calculate a rate for this request.",
+      request_id: "winner"
+    )
 
     with_winner_held_in_engine(failure) do |held|
       held.start_waiter_and_block_until_it_waits
@@ -66,11 +72,18 @@ class CalculationMissLockTest < ActiveSupport::TestCase
     let_fetch_return = Queue.new
     fetch_calls = []
     engine = Object.new
-    engine.define_singleton_method(:fetch) do |combinations, timeout_seconds:, request_id:|
+    engine.define_singleton_method(:list_rates) do |combinations, timeout_seconds:, request_id:|
       fetch_calls << combinations
       fetch_started << true
       let_fetch_return.pop
-      Result.success("15000")
+      Result.success([
+        EngineClient::Rate.new(
+          period: combinations[:period],
+          hotel: combinations[:hotel],
+          room: combinations[:room],
+          rate: 15_000
+        )
+      ])
     end
 
     threads = []
@@ -97,20 +110,12 @@ class CalculationMissLockTest < ActiveSupport::TestCase
     combination = Combination.find_by!(SUMMER)
     combination.calculations.create!(rate: 15_000, calculated_at: Time.current)
     engine = Object.new
-    engine.define_singleton_method(:fetch) { raise "engine was called" }
-    events = []
-    limiter = Object.new
-    limiter.define_singleton_method(:rate_limited?) do
-      events << :check
-      false
-    end
-    limiter.define_singleton_method(:record_send) { events << :record }
+    engine.define_singleton_method(:list_rates) { raise "engine was called" }
 
-    result = PricingService.new(**SUMMER, request_id: "req", engine: engine, rate_limiter: limiter).call
+    result = PricingService.new(**SUMMER, request_id: "req", engine: engine).call
 
     assert result.success?
     assert_equal 15_000, result.value.rate
-    assert_empty events
     refute redis.exists?(CalculationMissLock.key_for(combination))
   end
 
@@ -133,6 +138,17 @@ class CalculationMissLockTest < ActiveSupport::TestCase
 
   def winner_call
     [SUMMER, Pricing::Settings.current.sync_timeout_seconds, "winner"]
+  end
+
+  def rate_result
+    Result.success([
+      EngineClient::Rate.new(
+        period: "Summer",
+        hotel: "FloatingPointResort",
+        room: "SingletonRoom",
+        rate: 15_000
+      )
+    ])
   end
 
   # Yields once the Summer winner holds the Redis lock and is blocked inside Engine#fetch.
@@ -241,7 +257,7 @@ class CalculationMissLockTest < ActiveSupport::TestCase
       let_fetch_return = @let_fetch_return
       fetch_calls = @fetch_calls
       engine = Object.new
-      engine.define_singleton_method(:fetch) do |combinations, timeout_seconds:, request_id:|
+      engine.define_singleton_method(:list_rates) do |combinations, timeout_seconds:, request_id:|
         fetch_calls << [combinations, timeout_seconds, request_id]
         fetch_started << true
         let_fetch_return.pop

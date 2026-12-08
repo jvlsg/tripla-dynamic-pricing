@@ -5,12 +5,13 @@ class Api::V1::PricingController < ApplicationController
     "rate_pending" => :service_unavailable,
     "engine_unavailable" => :service_unavailable,
     "engine_timeout" => :gateway_timeout,
-    "engine_error" => :bad_gateway
+    "engine_error" => :bad_gateway,
+    "lock_timeout" => :gateway_timeout
   }.freeze
 
   # These responses may include the previous Calculation. Parameter errors never do.
   # The field stays on the HTTP body, not on the Result.
-  EXPIRED_RATE_CODES = %w[rate_pending engine_unavailable engine_timeout engine_error].freeze
+  EXPIRED_RATE_CODES = %w[rate_pending engine_unavailable engine_timeout engine_error lock_timeout].freeze
 
   def index
     service = PricingService.new(
@@ -32,7 +33,8 @@ class Api::V1::PricingController < ApplicationController
   private
 
   # rate_pending waits for the next sweep. engine_unavailable waits out the
-  # cool-off still left on the shared breaker. Both are a positive number of seconds.
+  # cool-off still left on the shared breaker, read after that failure is known.
+  # lock_timeout waits out the sync timeout. Each is a positive number of seconds.
   def apply_retry_after(failure, service)
     seconds = case failure.code
     when "rate_pending"
@@ -40,6 +42,8 @@ class Api::V1::PricingController < ApplicationController
       interval - (Time.current.to_i % interval)
     when "engine_unavailable"
       service.circuit_breaker_retry_after
+    when "lock_timeout"
+      Pricing::Settings.current.sync_timeout_seconds
     end
     response.set_header("Retry-After", seconds.to_s) if seconds
   end
