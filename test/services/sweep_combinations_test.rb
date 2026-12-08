@@ -123,17 +123,15 @@ class SweepCombinationsTest < ActiveSupport::TestCase
 
   test "a successful batch stays stored when a later batch fails after retry" do
     calls = []
-    build_rates = method(:rates_for)
-    engine = Object.new
-    engine.define_singleton_method(:list_rates) do |combinations, **|
-      calls << combinations
-      first = combinations.first
-      if first.period == "Summer"
-        build_rates.call(first, 15_000)
-      else
-        Result.failure(code: EngineErrors::INTERNAL_ERROR.code, message: "down", request_id: nil)
-      end
-    end
+    failure = Result.failure(code: EngineErrors::INTERNAL_ERROR.code, message: "down", request_id: nil)
+    engine = recording_engine(
+      calls,
+      outcomes: [
+        rates_for(@summer, 15_000),
+        failure,
+        failure
+      ]
+    )
 
     travel_to(@now) do
       @summer.update!(last_queried_at: @now)
@@ -164,16 +162,13 @@ class SweepCombinationsTest < ActiveSupport::TestCase
 
   test "a spent cron budget from the client stops the tick" do
     calls = []
-    build_rates = method(:rates_for)
-    engine = Object.new
-    engine.define_singleton_method(:list_rates) do |combinations, **|
-      calls << combinations
-      if combinations.first.period == "Summer"
-        build_rates.call(combinations.first, 15_000)
-      else
+    engine = recording_engine(
+      calls,
+      outcomes: [
+        rates_for(@summer, 15_000),
         Result.failure(code: EngineErrors::BUDGET_SPENT.code, message: "spent", request_id: nil)
-      end
-    end
+      ]
+    )
 
     travel_to(@now) do
       @summer.update!(last_queried_at: @now)
@@ -191,11 +186,10 @@ class SweepCombinationsTest < ActiveSupport::TestCase
 
   test "engine_unavailable from the client stops the tick" do
     calls = []
-    engine = Object.new
-    engine.define_singleton_method(:list_rates) do |combinations, **|
-      calls << combinations
-      EngineErrors::UNAVAILABLE.failure(request_id: nil)
-    end
+    engine = recording_engine(
+      calls,
+      outcomes: [EngineErrors::UNAVAILABLE.failure(request_id: nil)]
+    )
 
     travel_to(@now) do
       @summer.update!(last_queried_at: @now)
