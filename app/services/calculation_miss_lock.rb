@@ -90,24 +90,22 @@ class CalculationMissLock
     JSON.generate(payload)
   end
 
-  # Rebuild the Calculation from the stored attributes, or a Failure for this request.
+  # Rebuild the Calculation from the stored attributes, or a Failure for this
+  # request. The error is a new object with the stored code and message.
+  # Equality is the code, so it still matches the constant the winner returned.
   def decode(raw, request_id)
     payload = JSON.parse(raw)
     if payload.key?("calculation")
       Result.success(Calculation.instantiate(payload["calculation"]))
     else
-      Result.failure(code: payload["code"], message: payload["message"], request_id: request_id)
+      Result::Error.new(code: payload["code"], message: payload["message"]).failure(request_id:)
     end
   end
 
   # The waiter never called the Engine. This is the lock giving up, not a send
   # that went out and did not finish.
   def timeout_failure(request_id)
-    Result.failure(
-      code: "lock_timeout",
-      message: "This room is already being priced, and that attempt did not finish in time.",
-      request_id: request_id
-    )
+    LockErrors::TIMEOUT.failure(request_id:)
   end
 
   def log_joined(combination, result)

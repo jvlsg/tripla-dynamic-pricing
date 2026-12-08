@@ -37,8 +37,10 @@ class EngineBreaker
     seconds.positive? ? seconds : 1
   end
 
-  # Runs the send through the breaker. Nil when the breaker stops it.
-  def run
+  # Runs the send through the breaker. on_red is the refusal returned when the
+  # light is red, including when it turns red as this send starts. The breaker
+  # does not choose that refusal.
+  def run(on_red:)
     @stoplight.run do
       result = yield
       raise SendFailed.new(result) if result.failure?
@@ -48,7 +50,7 @@ class EngineBreaker
   rescue SendFailed => error
     error.result
   rescue Stoplight::Error::RedLight
-    nil
+    on_red
   end
 
   private

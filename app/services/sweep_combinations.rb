@@ -27,12 +27,12 @@ class SweepCombinations
     end
 
     case send_batches(relevant)
-    when "cron_cap"
+    when EngineErrors::BUDGET_SPENT
       Rails.logger.warn(
         "sweep stopped: cron rate limited",
         relevant_count: relevant.size
       )
-    when "breaker"
+    when EngineErrors::UNAVAILABLE
       Rails.logger.error(
         "sweep stopped: breaker open",
         relevant_count: relevant.size
@@ -52,9 +52,9 @@ class SweepCombinations
     Combination.where(last_queried_at: window_start..).order(:id).to_a
   end
 
-  # Returns "breaker", "cron_cap", or nil when the tick finishes the set.
-  # engine_unavailable and a spent cron budget stop the tick. Another failure
-  # retries that batch once.
+  # Returns the error that stops the tick, or nil when the tick finishes the set.
+  # A spent budget and an open breaker stop the tick. Another failure retries
+  # that batch once.
   def send_batches(relevant)
     relevant.each_slice(@settings.batch_size) do |batch|
       stored = false
@@ -73,8 +73,10 @@ class SweepCombinations
           break
         end
 
-        return "cron_cap" if result.code == EngineErrors::BUDGET_SPENT.code
-        return "breaker" if result.code == EngineErrors::UNAVAILABLE.code
+        case result.error
+        when EngineErrors::BUDGET_SPENT, EngineErrors::UNAVAILABLE
+          return result.error
+        end
 
         last_failure = result
         Rails.logger.warn(

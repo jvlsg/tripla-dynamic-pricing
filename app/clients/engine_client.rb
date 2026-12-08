@@ -49,16 +49,14 @@ class EngineClient
     attributes = build_engine_attributes_for(combinations)
     raise ArgumentError, "at least one combination is required" if attributes.empty?
 
-    return EngineErrors::UNAVAILABLE.failure(request_id:) if @breaker.open?
+    unavailable = EngineErrors::UNAVAILABLE.failure(request_id:)
+    return unavailable if @breaker.open?
     return EngineErrors::BUDGET_SPENT.failure(request_id:) if @rate_limiter.rate_limited?
 
-    result = @breaker.run do
+    @breaker.run(on_red: unavailable) do
       @rate_limiter.record_send
       request_rates(attributes, timeout_seconds, request_id)
     end
-    return EngineErrors::UNAVAILABLE.failure(request_id:) if result.nil?
-
-    result
   end
 
   private

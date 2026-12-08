@@ -105,7 +105,7 @@ class SweepCombinationsTest < ActiveSupport::TestCase
     engine = recording_engine(
       calls,
       outcomes: [
-        Result.failure(code: EngineErrors::TIMEOUT.code, message: "timed out", request_id: nil),
+        EngineErrors::TIMEOUT.failure(request_id: nil, message: "timed out"),
         rates_for(@summer, 17_000)
       ]
     )
@@ -131,7 +131,7 @@ class SweepCombinationsTest < ActiveSupport::TestCase
       if first.period == "Summer"
         build_rates.call(first, 15_000)
       else
-        Result.failure(code: EngineErrors::INTERNAL_ERROR.code, message: "down", request_id: nil)
+        EngineErrors::INTERNAL_ERROR.failure(request_id: nil, message: "down")
       end
     end
 
@@ -149,7 +149,7 @@ class SweepCombinationsTest < ActiveSupport::TestCase
   end
 
   test "a failed tick leaves a still-fresh Calculation available to readers" do
-    failure = Result.failure(code: EngineErrors::TIMEOUT.code, message: "timed out", request_id: nil)
+    failure = EngineErrors::TIMEOUT.failure(request_id: nil, message: "timed out")
     engine = recording_engine([], outcomes: [failure, failure])
 
     travel_to(@now) do
@@ -171,7 +171,7 @@ class SweepCombinationsTest < ActiveSupport::TestCase
       if combinations.first.period == "Summer"
         build_rates.call(combinations.first, 15_000)
       else
-        Result.failure(code: EngineErrors::BUDGET_SPENT.code, message: "spent", request_id: nil)
+        EngineErrors::BUDGET_SPENT.failure(request_id: nil, message: "spent")
       end
     end
 

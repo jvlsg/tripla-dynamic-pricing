@@ -16,9 +16,10 @@ class PricingServiceTest < ActiveSupport::TestCase
         ).call
 
         assert_equal(
-          ["missing_parameter", "Missing required parameters: period, hotel, and room.", "req"],
+          [PricingErrors::MISSING_PARAMETER.code, PricingErrors::MISSING_PARAMETER.message, "req"],
           [result.code, result.message, result.request_id]
         )
+        assert_equal PricingErrors::MISSING_PARAMETER, result.error
         assert_nil combination.reload.last_queried_at
       end
     end
@@ -137,7 +138,7 @@ class PricingServiceTest < ActiveSupport::TestCase
   test "an engine timeout is returned, stamps last_queried_at, and stores nothing" do
     combination = Combination.find_by!(SUMMER)
     now = Time.utc(2026, 11, 29, 9, 0, 0)
-    failure = Result.failure(code: EngineErrors::TIMEOUT.code, message: "timed out", request_id: "req")
+    failure = EngineErrors::TIMEOUT.failure(request_id: "req", message: "timed out")
 
     result = travel_to(now) do
       PricingService.new(**SUMMER, request_id: "req", engine: engine_returning(failure)).call
@@ -152,7 +153,7 @@ class PricingServiceTest < ActiveSupport::TestCase
   test "an engine error is returned and stamps last_queried_at" do
     combination = Combination.find_by!(SUMMER)
     now = Time.utc(2026, 11, 29, 9, 0, 0)
-    failure = Result.failure(code: EngineErrors::INTERNAL_ERROR.code, message: "engine down", request_id: "req")
+    failure = EngineErrors::INTERNAL_ERROR.failure(request_id: "req", message: "engine down")
 
     result = travel_to(now) do
       PricingService.new(**SUMMER, request_id: "req", engine: engine_returning(failure)).call
@@ -166,18 +167,15 @@ class PricingServiceTest < ActiveSupport::TestCase
   test "a spent miss budget from the client is rate_pending and stores nothing" do
     combination = Combination.find_by!(SUMMER)
     now = Time.utc(2026, 11, 29, 9, 0, 0)
-    failure = Result.failure(
-      code: EngineErrors::BUDGET_SPENT.code,
-      message: "spent",
-      request_id: "winner"
-    )
+    failure = EngineErrors::BUDGET_SPENT.failure(request_id: "winner", message: "spent")
 
     result = travel_to(now) do
       PricingService.new(**SUMMER, request_id: "winner", engine: engine_returning(failure)).call
     end
 
-    assert_equal ["rate_pending", PricingService::RATE_PENDING, "winner"],
+    assert_equal [PricingErrors::RATE_PENDING.code, PricingErrors::RATE_PENDING.message, "winner"],
       [result.code, result.message, result.request_id]
+    assert_equal PricingErrors::RATE_PENDING, result.error
     assert_equal now, combination.reload.last_queried_at
     assert_equal 0, combination.calculations.count
     assert_no_engine_post
@@ -186,11 +184,7 @@ class PricingServiceTest < ActiveSupport::TestCase
   test "an unavailable client result is returned and stores nothing" do
     combination = Combination.find_by!(SUMMER)
     now = Time.utc(2026, 11, 29, 9, 0, 0)
-    failure = Result.failure(
-      code: EngineErrors::UNAVAILABLE.code,
-      message: EngineErrors::UNAVAILABLE.message,
-      request_id: "req"
-    )
+    failure = EngineErrors::UNAVAILABLE.failure(request_id: "req")
 
     result = travel_to(now) do
       PricingService.new(**SUMMER, request_id: "req", engine: engine_returning(failure)).call
