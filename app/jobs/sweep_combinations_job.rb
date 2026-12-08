@@ -1,5 +1,5 @@
-# Recurring refresh tick. Ticket 08 wires the schedule; ticket 09 chooses
-# which Combinations to send and talks to the Engine.
+# Recurring refresh tick scheduled by Solid Queue. Logs each run with the
+# configured refresh interval.
 class SweepCombinationsJob < ApplicationJob
   queue_as :default
 
@@ -11,3 +11,4 @@ class SweepCombinationsJob < ApplicationJob
     )
   end
 end
+
