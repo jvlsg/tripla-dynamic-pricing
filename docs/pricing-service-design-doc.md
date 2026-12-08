@@ -353,7 +353,7 @@ Unique index on `(hotel, room, period)`.
 | Column | Notes |
 | --- | --- |
 | `combination_id` | |
-| `rate` | Integer amount accepted from the Engine. A string of digits is stored as that integer. |
+| `rate` | Integer amount accepted from the Engine. |
 | `calculated_at` | UTC. When this Service accepted the response. |
 | `expires_at` | `calculated_at` + 5 minutes. |
 

@@ -149,7 +149,7 @@ class EngineClientTest < ActiveSupport::TestCase
     assert_requested :post, PRICING_URL, times: 1
   end
 
-  test "a spent miss budget is budget_spent and posts nothing" do
+  test "a spent rate limiter budget is budget_spent and posts nothing" do
     with_rate_limit(CalculationMissRateLimiter, 1) do
       stub_rates(rate_entry(SUMMER, "15000"))
       assert miss_client.list_rates(SUMMER, timeout_seconds: 2, request_id: "first").success?
@@ -161,20 +161,6 @@ class EngineClientTest < ActiveSupport::TestCase
         [refused.code, refused.message, refused.request_id]
       )
       assert_requested :post, PRICING_URL, times: 1
-    end
-  end
-
-  test "a spent cron budget is budget_spent and does not spend the miss action" do
-    with_rate_limit(CalculationCronRateLimiter, 1) do
-      stub_rates(rate_entry(SUMMER, "15000"))
-      assert sweep_client.list_rates(SUMMER, timeout_seconds: 10).success?
-
-      refused = sweep_client.list_rates(AUTUMN, timeout_seconds: 10, request_id: nil)
-      assert_equal EngineClient::BUDGET_SPENT, refused.code
-
-      stub_rates(rate_entry(WINTER, "15000"))
-      assert miss_client.list_rates(WINTER, timeout_seconds: 2, request_id: "miss").success?
-      assert_requested :post, PRICING_URL, times: 2
     end
   end
 

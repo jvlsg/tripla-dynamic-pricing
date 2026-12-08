@@ -29,7 +29,7 @@ class SweepCombinations
     case send_batches(relevant)
     when "cron_cap"
       Rails.logger.warn(
-        "sweep stopped: cron cap",
+        "sweep stopped: cron rate limited",
         relevant_count: relevant.size
       )
     when "breaker"
