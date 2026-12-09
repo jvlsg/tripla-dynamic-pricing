@@ -7,6 +7,25 @@ class EngineClientTest < ActiveSupport::TestCase
   AUTUMN = { period: "Autumn", hotel: "FloatingPointResort", room: "SingletonRoom" }.freeze
   WINTER = { period: "Winter", hotel: "GitawayHotel", room: "BooleanTwin" }.freeze
 
+  test "the pricing post is not retried by the http client" do
+    captured = nil
+    basement = nil
+    basement = HTTParty::Basement.method(:post)
+    HTTParty::Basement.define_singleton_method(:post) do |path, options = {}, &block|
+      captured = options
+      basement.call(path, options, &block)
+    end
+
+    stub_rates(rate_entry(SUMMER, "15000"))
+    result = miss_client.list_rates(SUMMER, timeout_seconds: 2, request_id: "once")
+
+    assert result.success?
+    assert_equal 0, captured[:max_retries]
+    assert_equal 2.0, captured[:timeout]
+  ensure
+    HTTParty::Basement.define_singleton_method(:post, basement) if basement
+  end
+
   test "one combination and several combinations succeed as a list of integer rates" do
     stub_rates(rate_entry(SUMMER, "15000"))
     one = miss_client.list_rates(SUMMER, timeout_seconds: 2, request_id: "one")

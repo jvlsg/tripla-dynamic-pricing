@@ -63,8 +63,21 @@ class PricingService
   end
 
   def fetch_and_store(combination)
-    current = combination.current_calculation(Time.current)
-    return Result.success(current) if current
+    # This request may already have cached "no row" before the lock was free.
+    # Another request can commit a Calculation in between. Read past that cache.
+    current = ActiveRecord::Base.uncached { combination.current_calculation(Time.current) }
+    if current
+      Rails.logger.info(
+        "pricing miss already fresh",
+        request_id: @request_id,
+        combination_id: combination.id,
+        period: combination.period,
+        hotel: combination.hotel,
+        room: combination.room,
+        calculation_id: current.id
+      )
+      return Result.success(current)
+    end
 
     result = @engine.list_rates(
       { period: @period, hotel: @hotel, room: @room },

@@ -105,6 +105,67 @@ class CalculationMissLockTest < ActiveSupport::TestCase
     end
   end
 
+  test "only the owning token extends the miss lock lease" do
+    key = "pricing:miss-lock:lease"
+    redis.set(key, "owner", nx: true, ex: 2)
+    redis.pexpire(key, 400)
+
+    assert_equal 0, redis.eval(CalculationMissLock::REFRESH, keys: [key], argv: ["other", 2])
+    assert_operator redis.pttl(key), :<=, 400
+
+    assert_equal 1, redis.eval(CalculationMissLock::REFRESH, keys: [key], argv: ["owner", 2])
+    assert_operator redis.pttl(key), :>, 1_000
+  ensure
+    redis.del(key)
+  end
+
+  test "the holder keeps the lease while the engine call is in flight" do
+    running = -> { Thread.list.count { |thread| thread.name == CalculationMissLock::LEASE_THREAD } }
+    before = running.call
+
+    with_winner_held_in_engine(rate_result) do
+      deadline = Time.current + 1
+      until running.call > before
+        raise "lease thread did not start" if Time.current >= deadline
+
+        sleep 0.01
+      end
+    end
+  end
+
+  # The first freshness read caches "no row" for this request. Another request
+  # commits a Calculation before the winner sends. The re-read has to see it.
+  test "a cached miss serves the calculation another request stored" do
+    engine = Object.new
+    engine.define_singleton_method(:list_rates) { |*, **| raise "engine was called" }
+    test_case = self
+    lock = Object.new
+    lock.define_singleton_method(:try_acquire) do |locked, request_id:, &block|
+      test_case.in_thread do
+        Combination.find(locked.id).calculations.create!(rate: 15_000, calculated_at: Time.current.utc)
+      end.value
+      # Same request, same timestamp: the cache still says there is no row.
+      raise "query cache did not hide the stored calculation" if locked.current_calculation(Time.current)
+
+      block.call
+    end
+
+    now = Time.utc(2026, 11, 29, 9, 0, 0)
+    result = travel_to(now) do
+      Rails.application.executor.wrap do
+        PricingService.new(
+          **SUMMER,
+          request_id: "second",
+          engine: engine,
+          calculation_miss_lock: lock
+        ).call
+      end
+    end
+
+    assert result.success?
+    assert_equal 15_000, result.value.rate
+  end
+
   test "a fresh calculation does not take the lock" do
     combination = Combination.find_by!(SUMMER)
     combination.calculations.create!(rate: 15_000, calculated_at: Time.current)
