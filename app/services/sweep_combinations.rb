@@ -17,11 +17,13 @@ class SweepCombinations
 
   def call
     relevant = relevant_combinations(@settings.relevancy_minutes)
+    combination_ids = relevant.map(&:id)
 
     if relevant.empty?
       Rails.logger.info(
         "sweep skipped: no relevant combinations",
-        relevant_count: 0
+        relevant_count: 0,
+        combination_ids: combination_ids
       )
       return
     end
@@ -30,17 +32,20 @@ class SweepCombinations
     when EngineErrors::BUDGET_SPENT
       Rails.logger.warn(
         "sweep stopped: cron rate limited",
-        relevant_count: relevant.size
+        relevant_count: relevant.size,
+        combination_ids: combination_ids
       )
     when EngineErrors::UNAVAILABLE
       Rails.logger.error(
         "sweep stopped: breaker open",
-        relevant_count: relevant.size
+        relevant_count: relevant.size,
+        combination_ids: combination_ids
       )
     when nil
       Rails.logger.info(
         "sweep completed",
-        relevant_count: relevant.size
+        relevant_count: relevant.size,
+        combination_ids: combination_ids
       )
     end
   end

@@ -88,6 +88,7 @@ class EngineClient
   end
 
   def request_rates(attributes, timeout_seconds, request_id)
+    Rails.logger.info("EngineClient.request_rates", attributes: attributes, timeout_seconds: timeout_seconds, request_id: request_id)
     response = post(attributes, timeout_seconds)
     log_response(response, request_id)
     rates_result(response, request_id, attributes)

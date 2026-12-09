@@ -1,31 +1,11 @@
-# Supported bring-up for script/local_integration scenarios A–F.
-# Forces a production Rails boot locally, shrinks Pause/breaker/refresh windows,
-# and keeps default docker-compose.yml on development for everyday coding.
+# Short pricing windows for local scenarios.
 #
-#   docker compose -f docker-compose.yml -f docker-compose.local-fast.yml up -d --build
 #   docker compose -f docker-compose.yml -f docker-compose.local-fast.yml --profile observability up -d
 #
-# Hard rule: CRON_PAUSE_CAP + MISS_PAUSE_CAP <= 1000.
-# Do not change Pause 24h block_ttl in app code — reset_local_state.sh clears Redis.
-# Calculation freshness stays hardcoded at 5 minutes; scenarios SQL-backdate expires_at.
-#
-# Boot caveats (production mode locally):
-# - SECRET_KEY_BASE is a fixed local-only value (not a real secret).
-# - FORCE_SSL=false so curl http://localhost:3000 works without a TLS terminator.
-# - DATABASE_URL still points at the compose Postgres DB name
-#   dynamic_pricing_development (name only — Rails env is production).
-# - migrate also seeds the 36 Combinations.
-# - Code is eager-loaded (no reload); recreate web/cron after Ruby changes.
+# CRON_PAUSE_CAP + MISS_PAUSE_CAP must be <= 1000.
 
 x-local-fast-env: &local-fast-env
-  RAILS_ENV: production
-  RACK_ENV: production
-  # Local-only stand-in so production boots without config/master.key.
-  SECRET_KEY_BASE: "local-integration-only-not-a-secret-do-not-use-elsewhere-0123456789abcdef0123456789abcdef0123456789abcdef"
-  FORCE_SSL: "false"
   RAILS_LOG_LEVEL: info
-  WEB_CONCURRENCY: "1"
-  # Pricing knobs — plan §4 (minutes, not seconds, for refresh).
   REFRESH_INTERVAL_MINUTES: "1"
   RELEVANCY_MINUTES: "2"
   BREAKER_THRESHOLD: "3"
