@@ -1,4 +1,10 @@
 ENV["RAILS_ENV"] = "test"
+
+# The local-fast compose file shortens these windows. The suite asserts the
+# defaults, so a test run inside that container still sees the defaults.
+require_relative "../config/pricing/settings"
+Pricing::Settings::KEYS.each_value { |key, _default| ENV.delete(key) }
+
 require_relative "../config/environment"
 require "rails/test_help"
 require "minitest/mock"

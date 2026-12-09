@@ -1,0 +1,31 @@
+# Short pricing windows for local scenarios.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.local-fast.yml --profile observability up -d
+#
+# CRON_PAUSE_CAP + MISS_PAUSE_CAP must be <= 1000.
+
+x-local-fast-env: &local-fast-env
+  RAILS_LOG_LEVEL: info
+  REFRESH_INTERVAL_MINUTES: "1"
+  RELEVANCY_MINUTES: "2"
+  BREAKER_THRESHOLD: "3"
+  BREAKER_COOL_OFF_MINUTES: "1"
+  MISS_PAUSE_CAP: "3"
+  CRON_PAUSE_CAP: "30"
+  SYNC_TIMEOUT_SECONDS: "2"
+  CRON_TIMEOUT_SECONDS: "5"
+  BATCH_SIZE: "36"
+
+services:
+  migrate:
+    command: ["./bin/rails", "db:prepare", "db:seed"]
+    environment:
+      <<: *local-fast-env
+
+  interview-dev:
+    environment:
+      <<: *local-fast-env
+
+  interview-cron:
+    environment:
+      <<: *local-fast-env

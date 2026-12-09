@@ -48,9 +48,26 @@ Rails.application.configure do
   # Highlight code that enqueued background job in logs.
   config.active_job.verbose_enqueue_logs = false
 
-  $stdout.sync = true
+  # JSON on the container stdout. `docker logs` is the log.
+  # Local-fast sets RAILS_LOG_LEVEL=info. A plain boot stays at debug.
+  config.log_level = ENV.fetch("RAILS_LOG_LEVEL", "debug").to_sym
+  config.rails_semantic_logger.add_file_appender = false
   config.rails_semantic_logger.format = :json
-  config.semantic_logger.add_appender(file_name: "log/development.log", formatter: :json)
+  $stdout.sync = true
+  config.semantic_logger.add_appender(io: $stdout, formatter: :json)
+
+  # Active Job and Solid Queue lifecycle lines (enqueue, performing, claimed,
+  # polling, recurring) bury the sweep. Warn and error still come through.
+  config.solid_queue.silence_polling = true
+  config.after_initialize do
+    active_job_logger = SemanticLogger["ActiveJob"]
+    active_job_logger.level = :warn
+    ActiveJob::Base.logger = active_job_logger
+
+    queue_logger = SemanticLogger["SolidQueue"]
+    queue_logger.level = :warn
+    SolidQueue.logger = queue_logger
+  end
 
 
   # Solid Queue shares the primary Postgres with Combinations and Calculations.

@@ -109,7 +109,12 @@ class CalculationMissLock
   end
 
   def log_joined(combination, result)
-    fields = { period: combination.period, hotel: combination.hotel, room: combination.room }
+    fields = {
+      combination_id: combination.id,
+      period: combination.period,
+      hotel: combination.hotel,
+      room: combination.room
+    }
     fields[:code] = result.code if result.failure?
     Rails.logger.info("joined pricing miss", **fields)
   end
