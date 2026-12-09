@@ -26,9 +26,9 @@ class Api::V1::PricingControllerTest < ActionDispatch::IntegrationTest
   end
 
   test "each failure code maps to its status and the error envelope" do
-    Api::V1::PricingController::STATUS_BY_CODE.each do |code, status|
-      message = "fixture #{code}"
-      result = Result.failure(code:, message:, request_id: "req-#{code}")
+    Api::V1::PricingController::STATUS_BY_ERROR.each do |error, status|
+      message = "fixture #{error.code}"
+      result = error.failure(request_id: "req-#{error.code}", message:)
 
       with_pricing_service(result) do
         get api_v1_pricing_url, params: SUMMER
@@ -37,7 +37,7 @@ class Api::V1::PricingControllerTest < ActionDispatch::IntegrationTest
       assert_response status
       body = JSON.parse(response.body)
       assert_equal %w[code message request_id], body["error"].keys
-      assert_equal [code, message, "req-#{code}"], body["error"].values_at("code", "message", "request_id")
+      assert_equal [error.code, message, "req-#{error.code}"], body["error"].values_at("code", "message", "request_id")
     end
   end
 
@@ -49,8 +49,8 @@ class Api::V1::PricingControllerTest < ActionDispatch::IntegrationTest
       expires_at: Time.utc(2026, 11, 29, 8, 55, 0)
     )
 
-    Api::V1::PricingController::EXPIRED_RATE_CODES.each do |code|
-      result = Result.failure(code:, message: "fixture", request_id: "req")
+    Api::V1::PricingController::EXPIRED_RATE_ERRORS.each do |error|
+      result = error.failure(request_id: "req", message: "fixture")
       with_pricing_service(result, last_expired_rate: snapshot) do |service|
         get api_v1_pricing_url, params: SUMMER
         assert service.expired_rate_asked?
@@ -65,21 +65,21 @@ class Api::V1::PricingControllerTest < ActionDispatch::IntegrationTest
         },
         body["last_expired_rate"]
       )
-      assert_equal [code, "fixture", "req"], body["error"].values_at("code", "message", "request_id")
+      assert_equal [error.code, "fixture", "req"], body["error"].values_at("code", "message", "request_id")
     end
   end
 
   test "expired-rate failures omit last_expired_rate when the service returns nil" do
     store_ignored_calculation
 
-    Api::V1::PricingController::EXPIRED_RATE_CODES.each do |code|
-      result = Result.failure(code:, message: "fixture", request_id: "req")
+    Api::V1::PricingController::EXPIRED_RATE_ERRORS.each do |error|
+      result = error.failure(request_id: "req", message: "fixture")
       with_pricing_service(result, last_expired_rate: nil) do |service|
         get api_v1_pricing_url, params: SUMMER
         assert service.expired_rate_asked?
       end
 
-      refute JSON.parse(response.body).key?("last_expired_rate"), code
+      refute JSON.parse(response.body).key?("last_expired_rate"), error.code
     end
   end
 
@@ -91,21 +91,21 @@ class Api::V1::PricingControllerTest < ActionDispatch::IntegrationTest
       expires_at: Time.utc(2026, 11, 29, 8, 55, 0)
     )
 
-    ["missing_parameter", CatalogErrors::INVALID_PARAMETER.code].each do |code|
-      result = Result.failure(code:, message: "fixture", request_id: "req")
+    [PricingErrors::MISSING_PARAMETER, CatalogErrors::INVALID_PARAMETER].each do |error|
+      result = error.failure(request_id: "req", message: "fixture")
       with_pricing_service(result, last_expired_rate: snapshot) do |service|
         get api_v1_pricing_url, params: SUMMER
 
         assert_response :bad_request
         refute JSON.parse(response.body).key?("last_expired_rate")
-        refute service.expired_rate_asked?, "#{code} asked for last_expired_rate"
+        refute service.expired_rate_asked?, "#{error.code} asked for last_expired_rate"
       end
     end
   end
 
   test "engine_unavailable Retry-After is the remaining cool-off with or without last_expired_rate" do
     message = EngineErrors::UNAVAILABLE.message
-    result = Result.failure(code: EngineErrors::UNAVAILABLE.code, message:, request_id: "req")
+    result = EngineErrors::UNAVAILABLE.failure(request_id: "req")
     snapshot = rate_snapshot(
       rate: 14_000,
       calculated_at: Time.utc(2026, 11, 29, 8, 50, 0),
@@ -132,8 +132,8 @@ class Api::V1::PricingControllerTest < ActionDispatch::IntegrationTest
 
   test "lock_timeout Retry-After is the sync timeout with or without last_expired_rate" do
     seconds = Pricing::Settings.current.sync_timeout_seconds
-    message = "This room is already being priced, and that attempt did not finish in time."
-    result = Result.failure(code: "lock_timeout", message:, request_id: "req")
+    message = LockErrors::TIMEOUT.message
+    result = LockErrors::TIMEOUT.failure(request_id: "req")
     snapshot = rate_snapshot(
       rate: 14_000,
       calculated_at: Time.utc(2026, 11, 29, 8, 50, 0),
@@ -148,7 +148,7 @@ class Api::V1::PricingControllerTest < ActionDispatch::IntegrationTest
       assert_response :gateway_timeout
       assert_equal seconds, Integer(response.get_header("Retry-After"))
       body = JSON.parse(response.body)
-      assert_equal [message, "lock_timeout", "req"], body["error"].values_at("message", "code", "request_id")
+      assert_equal [message, LockErrors::TIMEOUT.code, "req"], body["error"].values_at("message", "code", "request_id")
       if expired
         assert_equal "14000", body.dig("last_expired_rate", "rate")
       else
@@ -159,7 +159,7 @@ class Api::V1::PricingControllerTest < ActionDispatch::IntegrationTest
 
   test "rate_pending Retry-After is the seconds until the next sweep" do
     interval = Pricing::Settings.current.refresh_interval_minutes * 60
-    result = Result.failure(code: "rate_pending", message: "fixture", request_id: "req")
+    result = PricingErrors::RATE_PENDING.failure(request_id: "req", message: "fixture")
     boundary = sweep_boundary(Time.utc(2026, 11, 29, 9, 0, 0), interval)
 
     with_pricing_service(result) do

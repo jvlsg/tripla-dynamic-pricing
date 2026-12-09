@@ -38,9 +38,10 @@ class CalculationMissLockTest < ActiveSupport::TestCase
 
       assert_equal [winner_call], held.fetch_calls
       assert_equal(
-        ["lock_timeout", "This room is already being priced, and that attempt did not finish in time.", "waiter"],
+        [LockErrors::TIMEOUT.code, LockErrors::TIMEOUT.message, "waiter"],
         [waiter.code, waiter.message, waiter.request_id]
       )
+      assert_same LockErrors::TIMEOUT, waiter.error
       assert_operator redis.pttl(held.lock_key), :>, 0
     end
   end
@@ -55,6 +56,8 @@ class CalculationMissLockTest < ActiveSupport::TestCase
       assert_same failure, winner
       refute_same winner, waiter
       assert_equal [failure.code, failure.message, "waiter"], [waiter.code, waiter.message, waiter.request_id]
+      assert_equal EngineErrors::INTERNAL_ERROR, waiter.error
+      refute_same failure.error, waiter.error
       assert_equal [winner_call], held.fetch_calls
       assert_equal 0, Combination.find_by!(SUMMER).calculations.count
     end

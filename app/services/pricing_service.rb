@@ -1,7 +1,5 @@
 # Core logic for Pricing. Manipulates the Calculation and Combination models to serve a rate.
 class PricingService
-  RATE_PENDING = "No current rate for this room yet. It is queued for the next refresh."
-
   def initialize(
     period:, hotel:, room:, request_id:,
     catalog: CatalogClient.new,
@@ -53,11 +51,7 @@ class PricingService
   end
 
   def missing_parameter
-    Result.failure(
-      code: "missing_parameter",
-      message: "Missing required parameters: period, hotel, and room.",
-      request_id: @request_id
-    )
+    PricingErrors::MISSING_PARAMETER.failure(request_id: @request_id)
   end
 
   # The stamp above is left in place when this ask fails. The winner re-reads
@@ -84,11 +78,16 @@ class PricingService
   # that does not name this Combination is engine_error, and nothing is stored.
   def apply_client_result(combination, result)
     if result.failure?
-      return blocked_miss(combination) if result.code == EngineErrors::BUDGET_SPENT.code
-
-      log_short_circuit(combination) if result.code == EngineErrors::UNAVAILABLE.code
-      log_miss(result) unless result.code == EngineErrors::UNAVAILABLE.code
-      return result
+      case result.error
+      when EngineErrors::BUDGET_SPENT
+        return blocked_miss(combination)
+      when EngineErrors::UNAVAILABLE
+        log_short_circuit(combination)
+        return result
+      else
+        log_miss(result)
+        return result
+      end
     end
 
     match = result.value.find { |rate| names?(rate, combination) }
@@ -117,9 +116,9 @@ class PricingService
       period: combination.period,
       hotel: combination.hotel,
       room: combination.room,
-      code: "rate_pending"
+      code: PricingErrors::RATE_PENDING.code
     )
-    Result.failure(code: "rate_pending", message: RATE_PENDING, request_id: @request_id)
+    PricingErrors::RATE_PENDING.failure(request_id: @request_id)
   end
 
   def log_short_circuit(combination)
