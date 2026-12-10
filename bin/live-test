@@ -12,7 +12,13 @@ ENV["RAILS_LOG_LEVEL"] ||= "error"
 root = File.expand_path("..", __dir__)
 Dir.chdir(root)
 
-target = "test/live/concurrent_requests_share_one_miss_lock_test.rb"
-target = ARGV.shift if ARGV.first && !ARGV.first.start_with?("-")
+# The daily-cap file opts in through LIVE_STACK on its own. This run does not load it.
+files = if ARGV.first && !ARGV.first.start_with?("-")
+  [File.expand_path(ARGV.shift, root)]
+else
+  Dir[File.join(root, "test/live/*_test.rb")].sort.reject do |file|
+    File.basename(file) == "serves_past_rate_api_daily_cap_test.rb"
+  end
+end
 
-exec(Gem.ruby, "-I#{File.join(root, "test")}", File.expand_path(target, root), *ARGV)
+files.each { |file| require file }
