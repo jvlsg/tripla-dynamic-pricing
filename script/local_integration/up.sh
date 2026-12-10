@@ -7,7 +7,7 @@ docker compose \
   -f docker-compose.yml \
   -f docker-compose.local-fast.yml \
   --profile observability \
-  up -d
+  up -d --build
 
 cat <<'EOF'
 

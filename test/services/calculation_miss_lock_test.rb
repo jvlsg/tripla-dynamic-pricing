@@ -16,8 +16,8 @@ class CalculationMissLockTest < ActiveSupport::TestCase
   test "overlapping misses for one combination share one post" do
     with_winner_held_in_engine(rate_result) do |held|
       remaining_ms = redis.pttl(held.lock_key)
-      assert_operator remaining_ms, :>, 1_000
-      assert_operator remaining_ms, :<=, 2_000
+      assert_operator remaining_ms, :>, 3_000
+      assert_operator remaining_ms, :<=, CalculationMissLock::LOCK_TTL_SECONDS * 1_000
       refute redis.set(held.lock_key, "other", nx: true, ex: 2)
 
       held.start_waiter_and_block_until_it_waits
@@ -102,34 +102,6 @@ class CalculationMissLockTest < ActiveSupport::TestCase
     ensure
       2.times { let_fetch_return << true }
       threads.each(&:join)
-    end
-  end
-
-  test "only the owning token extends the miss lock lease" do
-    key = "pricing:miss-lock:lease"
-    redis.set(key, "owner", nx: true, ex: 2)
-    redis.pexpire(key, 400)
-
-    assert_equal 0, redis.eval(CalculationMissLock::REFRESH, keys: [key], argv: ["other", 2])
-    assert_operator redis.pttl(key), :<=, 400
-
-    assert_equal 1, redis.eval(CalculationMissLock::REFRESH, keys: [key], argv: ["owner", 2])
-    assert_operator redis.pttl(key), :>, 1_000
-  ensure
-    redis.del(key)
-  end
-
-  test "the holder keeps the lease while the engine call is in flight" do
-    running = -> { Thread.list.count { |thread| thread.name == CalculationMissLock::LEASE_THREAD } }
-    before = running.call
-
-    with_winner_held_in_engine(rate_result) do
-      deadline = Time.current + 1
-      until running.call > before
-        raise "lease thread did not start" if Time.current >= deadline
-
-        sleep 0.01
-      end
     end
   end
 

@@ -287,7 +287,7 @@ The status and `Retry-After` are unchanged by its presence. `missing_parameter` 
 | --- | --- | --- | --- |
 | 400 | `missing_parameter` | Missing required parameters: period, hotel, and room. | A required parameter is absent or blank. |
 | 400 | `invalid_parameter` | Invalid period. Must be one of: Summer, Autumn, Winter, Spring. | Names the rejected field and its allowlist. |
-| 503 | `rate_pending` | No current rate for this room yet. It is queued for the next refresh. | No fresh Calculation, and this request does not call the Engine. `Retry-After` is set. |
+| 503 | `rate_pending` | The service can't request a rate now. Try again later. | No fresh Calculation, and the miss budget is spent, so this request does not call the Engine. `Retry-After` is set. |
 | 503 | `engine_unavailable` | The pricing model is temporarily unavailable, so no new rate was requested. | The circuit breaker is open. `Retry-After` is set. |
 | 504 | `engine_timeout` | The pricing model did not respond in time. | The synchronous call went out and did not finish in time. |
 | 502 | `engine_error` | The pricing model could not calculate a rate for this request. | The synchronous call went out and did not yield a usable rate. |
@@ -390,7 +390,7 @@ The process refuses to boot when the two caps sum to more than 1,000. The caps a
 
 ### Miss-path lock
 
-Redis lock per Combination, taken only by the sync path. The winner asks the Engine client and records the outcome (the new Calculation, or the error code). Other misses already waiting block until that outcome appears, or until the 2-second sync timeout, and return the same result. A waiter that reaches the timeout without a shared outcome never called the Engine. That response is `lock_timeout`, and `Retry-After` is the sync timeout. The lock expires after 2 seconds so a crashed winner does not stick. The cron never acquires it. A sweep and a miss may both send for the same Combination; they spend different budgets.
+Redis lock per Combination, taken only by the sync path. The winner asks the Engine client and records the outcome (the new Calculation, or the error code). Other misses already waiting block until that outcome appears, or until the 2-second sync timeout, and return the same result. A waiter that reaches the timeout without a shared outcome never called the Engine. That response is `lock_timeout`, and `Retry-After` is the sync timeout. The lock expires after 4 seconds, longer than the sync timeout, so a connect that stays open past 2 seconds does not lose the key, and a crashed winner does not stick. The cron never acquires it. A sweep and a miss may both send for the same Combination; they spend different budgets.
 
 ### Request path (`GET /api/v1/pricing`)
 

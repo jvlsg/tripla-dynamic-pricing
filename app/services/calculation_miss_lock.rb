@@ -2,12 +2,16 @@
 # The winner writes the outcome for waiters already blocked on that attempt.
 # Acquire and the owner read are one script, so a waiter cannot miss the
 # holder between two commands.
-# The key expires after the sync timeout. The holder refreshes that lease
-# until it returns, so a crashed winner does not stick and a live call is
-# not overtaken while it is still talking to the Engine.
+# The key expires after LOCK_TTL_SECONDS, so a crashed winner does not stick.
 class CalculationMissLock
   PAUSE_FOR = 0.02
-  LEASE_THREAD = "miss-lock-refresh"
+
+  # The sync call is allowed 2 seconds, but a connect can stay open past that
+  # (about 3.5 seconds for Net::OpenTimeout). The key has to outlive the POST
+  # so a later miss cannot acquire and send while the first call is still in
+  # flight. 4 seconds covers that without refreshing the lease. Waiters still
+  # give up at the sync timeout.
+  LOCK_TTL_SECONDS = 4
 
   # Set the key, or read whoever holds it. One script: another client cannot
   # unlock in the gap that two separate commands would leave.
@@ -16,15 +20,6 @@ class CalculationMissLock
       return {1, ARGV[1]}
     end
     return {0, redis.call("get", KEYS[1])}
-  LUA
-
-  # Extend the lease only for the token that still owns the key.
-  REFRESH_SCRIPT = <<~LUA.freeze
-    if redis.call("get", KEYS[1]) == ARGV[1] then
-      return redis.call("expire", KEYS[1], ARGV[2])
-    else
-      return 0
-    end
   LUA
 
   def self.key_for(combination)
@@ -68,57 +63,18 @@ class CalculationMissLock
 
   # Acquire the lock on Redis for the given key and token.
   def acquire(key, token)
-    status, owner = @redis.eval(ACQUIRE_SCRIPT, keys: [key], argv: [token, timeout_seconds])
+    status, owner = @redis.eval(ACQUIRE_SCRIPT, keys: [key], argv: [token, LOCK_TTL_SECONDS])
     [status.to_i == 1, owner]
   end
 
   # The block has already saved the Calculation. Redis keeps that record so a waiter
   # can rebuild it without reading the database.
   def hold(key, token, combination, request_id)
-    refresher = nil
-    refresher = start_lease_refresh(key, token, combination, request_id)
     result = yield
     store_outcome(key, token, result, combination, request_id)
     result
   ensure
-    stop_lease_refresh(refresher)
     release_lock(key, token, combination, request_id)
-  end
-
-  # Refresh well inside the lease. A stall longer than the timeout can still
-  # drop the key; the lost-lease log is that case.
-  def start_lease_refresh(key, token, combination, request_id)
-    wakeup = Queue.new
-    interval = timeout_seconds / 4.0
-    fields = combination_fields(combination, request_id).merge(token: token)
-    thread = Thread.new do
-      Thread.current.name = LEASE_THREAD
-      Thread.current.report_on_exception = false
-      loop do
-        break if wakeup.pop(timeout: interval)
-
-        refreshed = @redis.eval(REFRESH_SCRIPT, keys: [key], argv: [token, timeout_seconds])
-        unless refreshed.to_i == 1
-          Rails.logger.warn("pricing miss lock lost", **fields)
-          break
-        end
-      end
-    rescue StandardError => error
-      Rails.logger.warn(
-        "pricing miss lock refresh failed",
-        **fields,
-        error_class: error.class.name
-      )
-    end
-    [wakeup, thread]
-  end
-
-  def stop_lease_refresh(refresher)
-    return unless refresher
-
-    wakeup, thread = refresher
-    wakeup << true
-    thread.join
   end
 
   def store_outcome(key, token, result, combination, request_id)

@@ -24,7 +24,7 @@ Watch that combination_id in the web logs, and pricing:miss-lock: in Redis Comma
 One "acquired pricing miss lock", then one EngineClient.request_rates for this
 Combination. Waiters log "waiting on pricing miss lock" and do not send.
 The lock key is removed when the winner finishes. A crashed winner's key
-expires after the sync timeout.
+expires after 4 seconds.
   docker compose logs -f interview-dev
   http://localhost:8082
   http://localhost:8081

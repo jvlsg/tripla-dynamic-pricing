@@ -8,6 +8,6 @@ module PricingErrors
   )
   RATE_PENDING = Result::Error.new(
     code: "rate_pending",
-    message: "No current rate for this room yet. It is queued for the next refresh."
+    message: "The service can't request a rate now. Try again later."
   )
 end
