@@ -26,6 +26,10 @@ class CalculationMissLock
     "pricing:miss-lock:#{combination.id}"
   end
 
+  def outcome_key(combination, token)
+    "#{self.class.lock_key_for(combination)}:#{token}"
+  end
+  
   def initialize(redis: Rails.application.config.x.redis)
     @redis = redis
   end
@@ -103,7 +107,7 @@ class CalculationMissLock
       request_id,
       deadline
     )
-    log_joined(combination, request_id, result)
+    log_event("poll result", combination, request_id, is_success: result.success?)
     result
   end
 
@@ -117,10 +121,6 @@ class CalculationMissLock
 
       sleep PAUSE_FOR
     end
-  end
-
-  def outcome_key(combination, token)
-    "#{self.class.lock_key_for(combination)}:#{token}"
   end
 
   # Success stores the saved Calculation. Failure stores code and message, not request_id.
@@ -150,12 +150,6 @@ class CalculationMissLock
   def timeout_failure(combination, request_id)
     log_event("pricing miss lock timed out", combination, request_id)
     LockErrors::TIMEOUT.failure(request_id:)
-  end
-
-  def log_joined(combination, request_id, result)
-    fields = combination_fields(combination, request_id)
-    fields[:code] = result.code if result.failure?
-    Rails.logger.info("joined pricing miss", **fields)
   end
 
   def log_event(message, combination, request_id, **extra)
