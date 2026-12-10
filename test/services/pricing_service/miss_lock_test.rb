@@ -38,10 +38,10 @@ class PricingServiceMissLockTest < ActiveSupport::TestCase
 
       assert_equal [winner_call], held.fetch_calls
       assert_equal(
-        [PricingService::MissLock::TIMEOUT.code, PricingService::MissLock::TIMEOUT.message, "waiter"],
+        [PricingService::Errors::TIMEOUT.code, PricingService::Errors::TIMEOUT.message, "waiter"],
         [waiter.code, waiter.message, waiter.request_id]
       )
-      assert_same PricingService::MissLock::TIMEOUT, waiter.error
+      assert_same PricingService::Errors::TIMEOUT, waiter.error
       assert_operator redis.pttl(held.lock_key), :>, 0
     end
   end

@@ -132,8 +132,8 @@ class Api::V1::PricingControllerTest < ActionDispatch::IntegrationTest
 
   test "lock_timeout Retry-After is the sync timeout with or without last_expired_rate" do
     seconds = Pricing::Settings.current.sync_timeout_seconds
-    message = PricingService::MissLock::TIMEOUT.message
-    result = PricingService::MissLock::TIMEOUT.failure(request_id: "req")
+    message = PricingService::Errors::TIMEOUT.message
+    result = PricingService::Errors::TIMEOUT.failure(request_id: "req")
     snapshot = rate_snapshot(
       rate: 14_000,
       calculated_at: Time.utc(2026, 11, 29, 8, 50, 0),
@@ -148,7 +148,7 @@ class Api::V1::PricingControllerTest < ActionDispatch::IntegrationTest
       assert_response :gateway_timeout
       assert_equal seconds, Integer(response.get_header("Retry-After"))
       body = JSON.parse(response.body)
-      assert_equal [message, PricingService::MissLock::TIMEOUT.code, "req"], body["error"].values_at("message", "code", "request_id")
+      assert_equal [message, PricingService::Errors::TIMEOUT.code, "req"], body["error"].values_at("message", "code", "request_id")
       if expired
         assert_equal "14000", body.dig("last_expired_rate", "rate")
       else

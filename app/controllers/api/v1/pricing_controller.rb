@@ -6,7 +6,7 @@ class Api::V1::PricingController < ApplicationController
     EngineClient::Errors::UNAVAILABLE => :service_unavailable,
     EngineClient::Errors::TIMEOUT => :gateway_timeout,
     EngineClient::Errors::INTERNAL_ERROR => :bad_gateway,
-    PricingService::MissLock::TIMEOUT => :gateway_timeout
+    PricingService::Errors::TIMEOUT => :gateway_timeout
   }.freeze
 
   
@@ -15,7 +15,7 @@ class Api::V1::PricingController < ApplicationController
     EngineClient::Errors::UNAVAILABLE,
     EngineClient::Errors::TIMEOUT,
     EngineClient::Errors::INTERNAL_ERROR,
-    PricingService::MissLock::TIMEOUT
+    PricingService::Errors::TIMEOUT
   ].freeze
 
   def index
@@ -49,7 +49,7 @@ class Api::V1::PricingController < ApplicationController
       interval - (Time.current.to_i % interval)
     when EngineClient::Errors::UNAVAILABLE
       service.circuit_breaker_retry_after
-    when PricingService::MissLock::TIMEOUT
+    when PricingService::Errors::TIMEOUT
       Pricing::Settings.current.sync_timeout_seconds
     end
     response.set_header("Retry-After", seconds.to_s) if seconds

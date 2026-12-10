@@ -4,13 +4,6 @@
 # holder between two commands.
 # The key expires after LOCK_TTL_SECONDS, so a crashed winner does not stick.
 class PricingService::MissLock
-  # The waiter gave up without a shared outcome. This is not an Engine timeout:
-  # the waiter never called the Engine.
-  TIMEOUT = Result::Error.new(
-    code: "lock_timeout",
-    message: "This room is already being priced, and that attempt did not finish in time."
-  )
-
   PAUSE_FOR = 0.02
 
   # The sync call is allowed 2 seconds, but a connect can stay open past that
@@ -156,7 +149,7 @@ class PricingService::MissLock
   # that went out and did not finish.
   def timeout_failure(combination, request_id)
     log_event("pricing miss lock timed out", combination, request_id)
-    TIMEOUT.failure(request_id:)
+    PricingService::Errors::TIMEOUT.failure(request_id:)
   end
 
   def log_event(message, combination, request_id, **extra)
