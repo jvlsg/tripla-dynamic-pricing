@@ -3,7 +3,7 @@
 # Acquire and the owner read are one script, so a waiter cannot miss the
 # holder between two commands.
 # The key expires after LOCK_TTL_SECONDS, so a crashed winner does not stick.
-class CalculationMissLock
+class PricingService::MissLock
   PAUSE_FOR = 0.02
 
   # The sync call is allowed 2 seconds, but a connect can stay open past that
@@ -149,7 +149,7 @@ class CalculationMissLock
   # that went out and did not finish.
   def timeout_failure(combination, request_id)
     log_event("pricing miss lock timed out", combination, request_id)
-    LockErrors::TIMEOUT.failure(request_id:)
+    PricingService::Errors::TIMEOUT.failure(request_id:)
   end
 
   def log_event(message, combination, request_id, **extra)

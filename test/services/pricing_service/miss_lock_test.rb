@@ -1,6 +1,6 @@
 require "test_helper"
 
-class CalculationMissLockTest < ActiveSupport::TestCase
+class PricingServiceMissLockTest < ActiveSupport::TestCase
   # Threads need committed rows. The per-test transaction rollback would hide the seed
   # from the other thread.
   self.use_transactional_tests = false
@@ -17,7 +17,7 @@ class CalculationMissLockTest < ActiveSupport::TestCase
     with_winner_held_in_engine(rate_result) do |held|
       remaining_ms = redis.pttl(held.lock_key)
       assert_operator remaining_ms, :>, 3_000
-      assert_operator remaining_ms, :<=, CalculationMissLock::LOCK_TTL_SECONDS * 1_000
+      assert_operator remaining_ms, :<=, PricingService::MissLock::LOCK_TTL_SECONDS * 1_000
       refute redis.set(held.lock_key, "other", nx: true, ex: 2)
 
       held.start_waiter_and_block_until_it_waits
@@ -38,16 +38,16 @@ class CalculationMissLockTest < ActiveSupport::TestCase
 
       assert_equal [winner_call], held.fetch_calls
       assert_equal(
-        [LockErrors::TIMEOUT.code, LockErrors::TIMEOUT.message, "waiter"],
+        [PricingService::Errors::TIMEOUT.code, PricingService::Errors::TIMEOUT.message, "waiter"],
         [waiter.code, waiter.message, waiter.request_id]
       )
-      assert_same LockErrors::TIMEOUT, waiter.error
+      assert_same PricingService::Errors::TIMEOUT, waiter.error
       assert_operator redis.pttl(held.lock_key), :>, 0
     end
   end
 
   test "a waiter rebuilds the shared failure with its own request id" do
-    failure = EngineErrors::INTERNAL_ERROR.failure(request_id: "winner")
+    failure = EngineClient::Errors::INTERNAL_ERROR.failure(request_id: "winner")
 
     with_winner_held_in_engine(failure) do |held|
       held.start_waiter_and_block_until_it_waits
@@ -56,7 +56,7 @@ class CalculationMissLockTest < ActiveSupport::TestCase
       assert_same failure, winner
       refute_same winner, waiter
       assert_equal [failure.code, failure.message, "waiter"], [waiter.code, waiter.message, waiter.request_id]
-      assert_equal EngineErrors::INTERNAL_ERROR, waiter.error
+      assert_equal EngineClient::Errors::INTERNAL_ERROR, waiter.error
       refute_same failure.error, waiter.error
       assert_equal [winner_call], held.fetch_calls
       assert_equal 0, Combination.find_by!(SUMMER).calculations.count
@@ -92,7 +92,7 @@ class CalculationMissLockTest < ActiveSupport::TestCase
       end
       2.times { raise "combination did not reach the engine" if fetch_started.pop(timeout: 2).nil? }
 
-      keys = [SUMMER, WINTER].map { |triple| CalculationMissLock.lock_key_for(Combination.find_by!(triple)) }
+      keys = [SUMMER, WINTER].map { |triple| PricingService::MissLock.lock_key_for(Combination.find_by!(triple)) }
       refute_equal keys.first, keys.last
       assert keys.all? { |key| redis.exists?(key) }
 
@@ -148,7 +148,7 @@ class CalculationMissLockTest < ActiveSupport::TestCase
 
     assert result.success?
     assert_equal 15_000, result.value.rate
-    refute redis.exists?(CalculationMissLock.lock_key_for(combination))
+    refute redis.exists?(PricingService::MissLock.lock_key_for(combination))
   end
 
   # A request runs on its own thread and its own database connection.
@@ -232,7 +232,7 @@ class CalculationMissLockTest < ActiveSupport::TestCase
         raise "winner did not reach the engine"
       end
 
-      @lock_key = CalculationMissLock.lock_key_for(Combination.find_by!(SUMMER))
+      @lock_key = PricingService::MissLock.lock_key_for(Combination.find_by!(SUMMER))
     end
 
     # Starts the waiter thread and returns once it is blocked in the poll sleep.
@@ -302,7 +302,7 @@ class CalculationMissLockTest < ActiveSupport::TestCase
   # The real lock, except the waiter's poll sleep blocks on a queue instead of sleeping 20 ms.
   # The first sleep signals waiter_blocked_in_sleep and waits for let_sleep_return.
   # A later sleep fails the example: after the gate opens, the waiter should return, not poll again.
-  class SleepGateLock < CalculationMissLock
+  class SleepGateLock < PricingService::MissLock
     def initialize
       super
       @waiter_blocked_in_sleep = Queue.new

@@ -1,7 +1,7 @@
 # Circuit breaker for every workload that calls the Engine.
 # Uses Stoplight with Redis as the state store.
 # Cool-off is Stoplight's own transition, compared to the application clock.
-class EngineBreaker
+class EngineClient::Breaker
   NAME = "engine"
 
   # The engine returns a Result. Raising this inside the breaker makes that

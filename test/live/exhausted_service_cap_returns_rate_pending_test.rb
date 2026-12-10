@@ -31,7 +31,7 @@ class MissPauseCapReturnsRatePendingTest < Minitest::Test
     fresh.calculations.delete_all
     stored = fresh.calculations.create!(rate: STORED_RATE, calculated_at: Time.current.utc)
 
-    if EngineBreaker.current.open?
+    if EngineClient::Breaker.current.open?
       flunk "The engine breaker is open. A cold miss would be engine_unavailable, not rate_pending."
     end
 
@@ -62,12 +62,12 @@ class MissPauseCapReturnsRatePendingTest < Minitest::Test
 
   # block_for is the key the cap writes. unblock also deletes the send history.
   def with_miss_block
-    action = CalculationMissRateLimiter.current
+    action = EngineClient::MissRateLimiter.current
     key = "b:|#{action.scope}|"
     member = action.identifier
     previous_score = redis.zscore(key, member)
     armed = false
-    action.block_for(CalculationMissRateLimiter::BLOCK_TTL)
+    action.block_for(EngineClient::MissRateLimiter::BLOCK_TTL)
     armed = true
     yield
   ensure
@@ -81,7 +81,7 @@ class MissPauseCapReturnsRatePendingTest < Minitest::Test
   end
 
   def miss_sends
-    action = CalculationMissRateLimiter.current
+    action = EngineClient::MissRateLimiter.current
     Pause.adapter.key_history(action.scope, action.identifier).sum(&:count)
   end
 

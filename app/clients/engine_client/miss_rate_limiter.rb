@@ -1,12 +1,12 @@
 # The miss half of the Engine request budget, stored in Redis by Pause.
 # One global identifier: every Combination spends the same token.
-class CalculationMissRateLimiter < Pause::Action
+class EngineClient::MissRateLimiter < Pause::Action
   IDENTIFIER = "global"
   PERIOD_SECONDS = 86_400
   BLOCK_TTL = 86_400
 
   # scope is this action's Redis key namespace. Pause has one configuration
-  # for the process; the cron budget is CalculationCronRateLimiter with its
+  # for the process; the cron budget is EngineClient::CronRateLimiter with its
   # own scope rather than a second Pause.configure.
   scope "miss"
 

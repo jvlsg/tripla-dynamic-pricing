@@ -83,7 +83,7 @@ class EngineClientTest < ActiveSupport::TestCase
 
       assert result.failure?, rates.inspect
       assert_equal(
-        [EngineErrors::INTERNAL_ERROR.code, EngineErrors::INTERNAL_ERROR.message, "bad"],
+        [EngineClient::Errors::INTERNAL_ERROR.code, EngineClient::Errors::INTERNAL_ERROR.message, "bad"],
         [result.code, result.message, result.request_id]
       )
     end
@@ -93,13 +93,13 @@ class EngineClientTest < ActiveSupport::TestCase
     now = Time.utc(2026, 11, 29, 9, 0, 0)
     cool_off = Pricing::Settings.current.breaker_cool_off_minutes.minutes
 
-    with_rate_limit(CalculationMissRateLimiter, 1) do
+    with_rate_limit(EngineClient::MissRateLimiter, 1) do
       travel_to(now) do
         force_open_engine_breaker
         result = miss_client.list_rates(SUMMER, timeout_seconds: 2, request_id: "open")
 
         assert_equal(
-          [EngineErrors::UNAVAILABLE.code, EngineErrors::UNAVAILABLE.message, "open"],
+          [EngineClient::Errors::UNAVAILABLE.code, EngineClient::Errors::UNAVAILABLE.message, "open"],
           [result.code, result.message, result.request_id]
         )
         assert_not_requested :post, PRICING_URL
@@ -120,14 +120,14 @@ class EngineClientTest < ActiveSupport::TestCase
   test "a breaker that opens as the send starts posts nothing and does not spend the budget" do
     now = Time.utc(2026, 11, 29, 9, 0, 0)
     cool_off = Pricing::Settings.current.breaker_cool_off_minutes.minutes
-    limiter = CalculationMissRateLimiter.current
+    limiter = EngineClient::MissRateLimiter.current
     original = limiter.method(:rate_limited?)
     tripped = false
     limiter.define_singleton_method(:rate_limited?) do
       limited = original.call
       unless tripped
         tripped = true
-        light = Stoplight(EngineBreaker::NAME)
+        light = Stoplight(EngineClient::Breaker::NAME)
         Pricing::Settings.current.breaker_threshold.times do
           light.run { raise "failed send" }
         rescue StandardError
@@ -138,19 +138,19 @@ class EngineClientTest < ActiveSupport::TestCase
     end
     client = build_client(limiter)
 
-    with_rate_limit(CalculationMissRateLimiter, 1) do
+    with_rate_limit(EngineClient::MissRateLimiter, 1) do
       travel_to(now) do
         result = client.list_rates(SUMMER, timeout_seconds: 2, request_id: "race")
 
-        assert EngineBreaker.current.open?
-        assert_equal EngineErrors::UNAVAILABLE.code, result.code
-        assert_equal EngineErrors::UNAVAILABLE.message, result.message
+        assert EngineClient::Breaker.current.open?
+        assert_equal EngineClient::Errors::UNAVAILABLE.code, result.code
+        assert_equal EngineClient::Errors::UNAVAILABLE.message, result.message
         assert_not_requested :post, PRICING_URL
       end
 
       travel_to(now + cool_off + 1.second) do
         stub_rates(rate_entry(SUMMER, "15000"))
-        assert build_client(CalculationMissRateLimiter.current).list_rates(SUMMER, timeout_seconds: 2).success?
+        assert build_client(EngineClient::MissRateLimiter.current).list_rates(SUMMER, timeout_seconds: 2).success?
       end
     end
 
@@ -158,14 +158,14 @@ class EngineClientTest < ActiveSupport::TestCase
   end
 
   test "a spent rate limiter budget is budget_spent and posts nothing" do
-    with_rate_limit(CalculationMissRateLimiter, 1) do
+    with_rate_limit(EngineClient::MissRateLimiter, 1) do
       stub_rates(rate_entry(SUMMER, "15000"))
       assert miss_client.list_rates(SUMMER, timeout_seconds: 2, request_id: "first").success?
 
       refused = miss_client.list_rates(AUTUMN, timeout_seconds: 2, request_id: "second")
 
       assert_equal(
-        [EngineErrors::BUDGET_SPENT.code, EngineErrors::BUDGET_SPENT.message, "second"],
+        [EngineClient::Errors::BUDGET_SPENT.code, EngineClient::Errors::BUDGET_SPENT.message, "second"],
         [refused.code, refused.message, refused.request_id]
       )
       assert_requested :post, PRICING_URL, times: 1
@@ -173,55 +173,55 @@ class EngineClientTest < ActiveSupport::TestCase
   end
 
   test "a timeout or an error response still counts and a refused send does not" do
-    with_rate_limit(CalculationMissRateLimiter, 1) do
+    with_rate_limit(EngineClient::MissRateLimiter, 1) do
       stub_request(:post, PRICING_URL).to_timeout
       timed_out = miss_client.list_rates(SUMMER, timeout_seconds: 2, request_id: "slow")
 
       assert_equal(
-        [EngineErrors::TIMEOUT.code, EngineErrors::TIMEOUT.message, "slow"],
+        [EngineClient::Errors::TIMEOUT.code, EngineClient::Errors::TIMEOUT.message, "slow"],
         [timed_out.code, timed_out.message, timed_out.request_id]
       )
-      assert_equal EngineErrors::BUDGET_SPENT.code, miss_client.list_rates(AUTUMN, timeout_seconds: 2).code
+      assert_equal EngineClient::Errors::BUDGET_SPENT.code, miss_client.list_rates(AUTUMN, timeout_seconds: 2).code
       assert_requested :post, PRICING_URL, times: 1
     end
 
     Rails.application.config.x.redis.flushdb
 
-    with_rate_limit(CalculationMissRateLimiter, 1) do
+    with_rate_limit(EngineClient::MissRateLimiter, 1) do
       stub_request(:post, PRICING_URL).to_return(status: 502, body: "no", headers: json_headers)
       errored = miss_client.list_rates(SUMMER, timeout_seconds: 2, request_id: "down")
 
       assert_equal(
-        [EngineErrors::INTERNAL_ERROR.code, EngineErrors::INTERNAL_ERROR.message, "down"],
+        [EngineClient::Errors::INTERNAL_ERROR.code, EngineClient::Errors::INTERNAL_ERROR.message, "down"],
         [errored.code, errored.message, errored.request_id]
       )
-      assert_equal EngineErrors::BUDGET_SPENT.code, miss_client.list_rates(AUTUMN, timeout_seconds: 2).code
+      assert_equal EngineClient::Errors::BUDGET_SPENT.code, miss_client.list_rates(AUTUMN, timeout_seconds: 2).code
     end
   end
 
   test "a blocked miss budget stays blocked for 24 hours and does not trickle back" do
-    with_rate_limit(CalculationMissRateLimiter, 2) do
+    with_rate_limit(EngineClient::MissRateLimiter, 2) do
       stub_request(:post, PRICING_URL).to_timeout
       start = Time.utc(2026, 11, 29, 9, 0, 0)
 
       travel_to(start) do
-        assert_equal EngineErrors::TIMEOUT.code, miss_client.list_rates(SUMMER, timeout_seconds: 2).code
+        assert_equal EngineClient::Errors::TIMEOUT.code, miss_client.list_rates(SUMMER, timeout_seconds: 2).code
       end
 
       near_end = start + 86_390.seconds
       travel_to(near_end) do
-        assert_equal EngineErrors::TIMEOUT.code, miss_client.list_rates(SUMMER, timeout_seconds: 2).code
-        assert_equal EngineErrors::BUDGET_SPENT.code, miss_client.list_rates(AUTUMN, timeout_seconds: 2).code
+        assert_equal EngineClient::Errors::TIMEOUT.code, miss_client.list_rates(SUMMER, timeout_seconds: 2).code
+        assert_equal EngineClient::Errors::BUDGET_SPENT.code, miss_client.list_rates(AUTUMN, timeout_seconds: 2).code
       end
       assert_requested :post, PRICING_URL, times: 2
 
       travel_to(start + 86_401.seconds) do
-        assert_equal EngineErrors::BUDGET_SPENT.code, miss_client.list_rates(WINTER, timeout_seconds: 2).code
+        assert_equal EngineClient::Errors::BUDGET_SPENT.code, miss_client.list_rates(WINTER, timeout_seconds: 2).code
       end
       assert_requested :post, PRICING_URL, times: 2
 
       travel_to(near_end + 24.hours + 1.second) do
-        assert_equal EngineErrors::TIMEOUT.code, miss_client.list_rates(WINTER, timeout_seconds: 2).code
+        assert_equal EngineClient::Errors::TIMEOUT.code, miss_client.list_rates(WINTER, timeout_seconds: 2).code
       end
       assert_requested :post, PRICING_URL, times: 3
     end
@@ -243,37 +243,37 @@ class EngineClientTest < ActiveSupport::TestCase
 
     travel_to(start) do
       (threshold - 1).times do |i|
-        assert_equal EngineErrors::TIMEOUT.code, miss.list_rates(SUMMER, timeout_seconds: 2, request_id: "m-#{i}").code
+        assert_equal EngineClient::Errors::TIMEOUT.code, miss.list_rates(SUMMER, timeout_seconds: 2, request_id: "m-#{i}").code
       end
 
       cleared = sweep.list_rates(AUTUMN, timeout_seconds: 10, request_id: nil)
       assert cleared.success?
-      refute EngineBreaker.current.open?
+      refute EngineClient::Breaker.current.open?
     end
 
     opened_at = start + 1.minute
     travel_to(opened_at) do
       (threshold - 1).times do |i|
-        assert_equal EngineErrors::INTERNAL_ERROR.code, sweep.list_rates(SUMMER, timeout_seconds: 10, request_id: nil).code
+        assert_equal EngineClient::Errors::INTERNAL_ERROR.code, sweep.list_rates(SUMMER, timeout_seconds: 10, request_id: nil).code
       end
 
       opening = miss.list_rates(SUMMER, timeout_seconds: 2, request_id: "open")
-      assert_equal EngineErrors::INTERNAL_ERROR.code, opening.code
-      assert EngineBreaker.current.open?
+      assert_equal EngineClient::Errors::INTERNAL_ERROR.code, opening.code
+      assert EngineClient::Breaker.current.open?
 
       refused = sweep.list_rates(WINTER, timeout_seconds: 10, request_id: nil)
-      assert_equal EngineErrors::UNAVAILABLE.code, refused.code
+      assert_equal EngineClient::Errors::UNAVAILABLE.code, refused.code
     end
 
     assert_requested :post, PRICING_URL, times: threshold * 2
 
     travel_to(opened_at + cool_off) do
-      assert_equal EngineErrors::UNAVAILABLE.code, miss.list_rates(WINTER, timeout_seconds: 2).code
+      assert_equal EngineClient::Errors::UNAVAILABLE.code, miss.list_rates(WINTER, timeout_seconds: 2).code
     end
     assert_requested :post, PRICING_URL, times: threshold * 2
 
     travel_to(opened_at + cool_off + 1.second) do
-      assert_equal EngineErrors::TIMEOUT.code, miss.list_rates(WINTER, timeout_seconds: 2).code
+      assert_equal EngineClient::Errors::TIMEOUT.code, miss.list_rates(WINTER, timeout_seconds: 2).code
     end
     assert_requested :post, PRICING_URL, times: (threshold * 2) + 1
   end
@@ -281,11 +281,11 @@ class EngineClientTest < ActiveSupport::TestCase
   private
 
   def miss_client
-    build_client(CalculationMissRateLimiter.current)
+    build_client(EngineClient::MissRateLimiter.current)
   end
 
   def sweep_client
-    build_client(CalculationCronRateLimiter.current)
+    build_client(EngineClient::CronRateLimiter.current)
   end
 
   def build_client(rate_limiter)

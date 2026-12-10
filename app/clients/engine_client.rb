@@ -65,7 +65,7 @@ class EngineClient
     end
 
     def engine_error
-      EngineErrors::INTERNAL_ERROR.failure(request_id: @request_id)
+      EngineClient::Errors::INTERNAL_ERROR.failure(request_id: @request_id)
     end
   end
   private_constant :EngineResponse
@@ -86,11 +86,11 @@ class EngineClient
   ].freeze
 
   def self.for_miss
-    new(rate_limiter: CalculationMissRateLimiter.current)
+    new(rate_limiter: EngineClient::MissRateLimiter.current)
   end
 
   def self.for_sweep
-    new(rate_limiter: CalculationCronRateLimiter.current)
+    new(rate_limiter: EngineClient::CronRateLimiter.current)
   end
 
   # The Breaker is shared between all Engine clients.
@@ -98,7 +98,7 @@ class EngineClient
   def initialize(
     base_url: ENV["RATE_API_URL"],
     token: ENV["RATE_API_TOKEN"],
-    breaker: EngineBreaker.current,
+    breaker: EngineClient::Breaker.current,
     rate_limiter:
   )
     @base_url = required(base_url, "RATE_API_URL")
@@ -114,9 +114,9 @@ class EngineClient
     attributes = build_engine_attributes_for(combinations)
     raise ArgumentError, "at least one combination is required" if attributes.empty?
 
-    unavailable = EngineErrors::UNAVAILABLE.failure(request_id:)
+    unavailable = EngineClient::Errors::UNAVAILABLE.failure(request_id:)
     return unavailable if @breaker.open?
-    return EngineErrors::BUDGET_SPENT.failure(request_id:) if @rate_limiter.rate_limited?
+    return EngineClient::Errors::BUDGET_SPENT.failure(request_id:) if @rate_limiter.rate_limited?
 
     @breaker.run(on_red: unavailable) do
       @rate_limiter.record_send
@@ -164,13 +164,13 @@ class EngineClient
     EngineResponse.parse(response, request_id:)
   rescue *TIMEOUTS => error
     logger.warn("engine timeout", error_class: error.class.name)
-    EngineErrors::TIMEOUT.failure(request_id:)
+    EngineClient::Errors::TIMEOUT.failure(request_id:)
   rescue *CONNECTION_ERRORS => error
     logger.warn("engine connection failed", error_class: error.class.name)
-    EngineErrors::INTERNAL_ERROR.failure(request_id:)
+    EngineClient::Errors::INTERNAL_ERROR.failure(request_id:)
   rescue JSON::ParserError => error
     logger.warn("engine response unreadable", error_class: error.class.name)
-    EngineErrors::INTERNAL_ERROR.failure(request_id:)
+    EngineClient::Errors::INTERNAL_ERROR.failure(request_id:)
   end
 
   def post(attributes, timeout_seconds)

@@ -1,6 +1,6 @@
 # The cron half of the Engine request budget, stored in Redis by Pause.
 # Same Pause configuration as the miss action; a different scope.
-class CalculationCronRateLimiter < Pause::Action
+class EngineClient::CronRateLimiter < Pause::Action
   IDENTIFIER = "global"
   PERIOD_SECONDS = 86_400
   BLOCK_TTL = 86_400
