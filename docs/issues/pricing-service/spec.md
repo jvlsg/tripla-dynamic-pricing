@@ -8,7 +8,8 @@ Tickets in `issues/` are worked one at a time, in numeric order. Each file's `Bl
 
 1. `GET /api/v1/pricing`, with a synchronous Engine call on a miss — tickets 01–07, including 04.1
 2. Cron sweep of relevant Combinations — tickets 08–09
-3. `GET /api/v1/pricing/history` — ticket 10
+
+`GET /api/v1/pricing/history` is **out of scope for this release** (design doc §5.4). The intended contract stays in the design doc (§8) for a later ticket; former ticket 10 was removed from this tracker.
 
 ## Tickets
 
@@ -26,6 +27,5 @@ Tickets in `issues/` are worked one at a time, in numeric order. Each file's `Bl
 | 07 | Shared breaker on the miss path | 06 |
 | 08 | Cron process and schedule | 07 |
 | 09 | Sweep relevant Combinations | 08 |
-| 10 | History for one Combination | 09 |
 
-Tickets 08 and 10 wait on the previous milestone so the work stays in that order. The cron process needs the booted stack. The history route reads stored Calculations and the pricing error envelope.
+Tickets 08–09 wait on the previous milestone so the work stays in that order. The cron process needs the booted stack.

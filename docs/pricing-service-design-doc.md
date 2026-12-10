@@ -46,7 +46,7 @@ This service will be responsible for providing rates to our users while respecti
 
 - As a user, I can query the current price of a room type in a hotel for a Period.
 - As a user, the price I am served is the newest Calculation still inside 5 minutes.
-- As an user / internal user, I can query stored Calculations for a Combination. History is the Calculations we fetched. A Combination nobody has asked for has no rows, and a relevant one can miss a window. Gaps are acceptable.
+- As an user / internal user, I can query stored Calculations for a Combination. History is the Calculations we fetched. A Combination nobody has asked for has no rows, and a relevant one can miss a window. Gaps are acceptable. **Deferred for this release** — see §5.4 and the `GET /api/v1/pricing/history` contract below; implement in a later ticket.
 
 ### 5.2 Non-functional requirements
 
@@ -82,8 +82,9 @@ The Service returns the last expired Calculation, if one is available, but the f
 
 - Managing (adding, removing) hotels and rooms. The Engine depends on the seeded values.
 - Retention. Keep every stored Calculation. No purge job.
-- Authentication and authorization. Both routes ship without it. Authz can be added later.
+- Authentication and authorization. The current-rate route ships without it. Authz can be added later.
 - Numeric SLOs and an observability stack beyond structured logging.
+- **`GET /api/v1/pricing/history` for this release.** Not enough time to polish the current delivery and also ship history. The contract and intent remain in §8 (`GET /api/v1/pricing/history`) so a future ticket can implement it without redesigning the API. Stored Calculations stay the source of truth for that later read path.
 
 ## 7. High-Level Design
 
@@ -295,7 +296,9 @@ The status and `Retry-After` are unchanged by its presence. `missing_parameter` 
 
 #### `GET /api/v1/pricing/history`
 
-Ships on this API with no authentication. Authz can be added later. The route is the internal history query from section 5.1.
+**Out of scope for this release** (see §5.4). Kept here as the intended contract for a later ticket. Easy to add once the current-rate path and cron sweep are solid: it only reads stored Calculations.
+
+Would ship with no authentication (authz can be added later). The route is the internal history query from section 5.1.
 
 Reads stored Calculations for one Combination. It does not call the Engine and does not change `last_queried_at`.
 
@@ -439,7 +442,7 @@ All timestamps are UTC. Timezone conversion is left to the client.
 
 ### Pricing history
 
-No sampling. The history route returns stored rows newest first, default `limit` 1, maximum 100. Retention is out of scope.
+**Deferred for this release.** No sampling. When implemented, the history route returns stored rows newest first, default `limit` 1, maximum 100. Retention remains out of scope.
 
 ### Failure handling, idempotency, and retries
 
@@ -450,7 +453,7 @@ No sampling. The history route returns stored rows newest first, default `limit`
 
 ## 10. Security, Privacy, and Compliance
 
-- **Authentication and authorization.** Neither route requires auth in this delivery. Authz can be added later. There are no inbound webhooks.
+- **Authentication and authorization.** The current-rate route requires no auth in this delivery. The deferred history route would also ship without auth until Authz is added. There are no inbound webhooks.
 - **Engine token.** Read from the environment when the HTTP client is built. Not a literal in source. Hotel, room, and period allowlists come from the seeded `combinations` rows.
 - **Budget abuse.** A client that asks for cold Combinations spends the miss cap, then receives `rate_pending`. It cannot spend the cron cap.
 - **Audit.** `calculations` is the record of prices we accepted. No separate audit log in this delivery.
@@ -478,8 +481,8 @@ Resolved:
 - Publish the newest Calculation immediately. `expires_at` is `calculated_at` plus 5 minutes.
 - Fail the user completely only when nothing is stored and this request cannot obtain a Calculation.
 - Prices live in Postgres. Redis holds Pause, Stoplight, and the miss lock.
-- History route ships without auth. `limit` defaults to 1 and maxes at 100.
 - Retention is out of scope.
+- History route (`GET /api/v1/pricing/history`) is deferred for this release; when built, it ships without auth, `limit` defaults to 1 and maxes at 100 (contract in §8).
 - Two Pause actions, rolling 24h fuse, caps configurable, defaults 800 and 200. Boot fails if they sum past 1,000.
 - Sweep every 4 minutes, configurable. Relevancy is 30 minutes.
 - Miss lock is Redis and is not used by the cron.
@@ -492,3 +495,4 @@ Deferred:
 
 - Numeric SLOs (section 6).
 - Observability beyond what we add while writing the code.
+- `GET /api/v1/pricing/history` (sections 5.1, 5.4, 8).
