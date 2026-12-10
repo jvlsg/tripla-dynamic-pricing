@@ -37,6 +37,11 @@ class PricingService
     fetch_from_engine(combination)
   end
 
+  # Seconds until the breaker will allow another send. At least one.
+  def circuit_breaker_retry_after
+    EngineBreaker.current.retry_after
+  end
+
   # Newest stored Calculation that is no longer current. Nil when none is stored.
   def last_expired_rate
     combination = Combination.find_by(period: @period, hotel: @hotel, room: @room)
