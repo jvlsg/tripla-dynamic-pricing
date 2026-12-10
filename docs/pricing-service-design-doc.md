@@ -46,7 +46,7 @@ This service will be responsible for providing rates to our users while respecti
 
 - As a user, I can query the current price of a room type in a hotel for a Period.
 - As a user, the price I am served is the newest Calculation still inside 5 minutes.
-- As an user / internal user, I can query stored Calculations for a Combination. History is the Calculations we fetched. A Combination nobody has asked for has no rows, and a relevant one can miss a window. Gaps are acceptable. **Deferred for this release** — see §5.4 and the `GET /api/v1/pricing/history` contract below; implement in a later ticket.
+- As an user / internal user, I can query stored Calculations for a Combination. History is the Calculations we fetched. A Combination nobody has asked for has no rows, and a relevant one can miss a window. Gaps are acceptable. **Out of scope for initial release** — see §5.4 and the `GET /api/v1/pricing/history` contract below;
 
 ### 5.2 Non-functional requirements
 
@@ -84,20 +84,20 @@ The Service returns the last expired Calculation, if one is available, but the f
 - Retention. Keep every stored Calculation. No purge job.
 - Authentication and authorization. The current-rate route ships without it. Authz can be added later.
 - Numeric SLOs and an observability stack beyond structured logging.
-- **`GET /api/v1/pricing/history` for this release.** Not enough time to polish the current delivery and also ship history. The contract and intent remain in §8 (`GET /api/v1/pricing/history`) so a future ticket can implement it without redesigning the API. Stored Calculations stay the source of truth for that later read path.
+- `/api/v1/pricing/history` - we'll shift focus to polish the core deliverables instead. The contract and intent remain in §8 (`GET /api/v1/pricing/history`) so a future ticket can implement it without redesigning the API. Stored Calculations stay the source of truth for that later read path.
 
-## 7. High-Level Design
+## 6. High-Level Design
 
 The Service will not only act as a simple 'proxy' to the Engine, but will store computed rates in its database, so that we can:
 
 - provide users with the newest price still inside 5 minutes
 - keep the Calculations we fetched. Full coverage of the catalog is not required. Gaps are acceptable.
 
-## Alternatives Considered
+## 7. Alternatives Considered
 
 How the Service decides when to call the Engine. Storage, the 5-minute validity rule, and the user-facing error contract are shared. The options differ in which combinations get fetched, and whether a user request ever waits on the Engine.
 
-### Request Budgeting
+### 7.1 Request Budgeting
 
 A Combination served continuously has to be refreshed at least every 5 minutes, which is 288 refreshes per day. Refreshing a minute early, so one retry still lands before expiry = 360 per day. 
 
@@ -121,7 +121,7 @@ Per-Combination calls, with no batching are **prohibitively** expensive at 288 r
 
 History volume tracks the same set. A 5-minute series is 288 rows per Combination per day. The full catalog today is about 10,000 rows per day. The 100× catalog, fully sampled, is about 1,000,000 rows per day.
 
-### Shared baseline
+### 7.2 Shared baseline
 
 Every option below does the following.
 
@@ -129,7 +129,7 @@ Every option below does the following.
 - Serve reads from any number of web processes. Concurrent sync misses for one Combination share a Redis lock so the miss budget is spent once. The cron does not take that lock.
 - On repeated Engine failures, one Stoplight breaker stops both workloads until the cool-off passes. Both workloads share one failure count.
 
-### Option A - Background Fetching for all
+### 7.3 Option A - Background Fetching for all
 
 We implement a single background job (cronjob) to make batch requests to the Engine for all rooms, refreshing the data once every freshness window. (E.g we could run it a bit early, around 4 minutes, so a retry still finishes before the previous rates expire.) Each run sweeps the catalog using as few batch POSTs as the Engine API allows. We store every computation that comes back (the Combination, the rate, when we got it).
 
@@ -153,7 +153,7 @@ Fits the 1k cap while one sweep is a handful of POSTs. Today the sweep is one PO
 
 - **Decision**: REJECTED - See Option B decision
 
-### Option B - Background Fetching for most relevant (CHOSEN)
+### 7.4 Option B - Background Fetching for most relevant (CHOSEN)
 
 A variant of option A, where we keep track of the most relevant Combination and only include those in the job's request - to avoid wasted computations for rooms that are not being actively queried by users.
 
@@ -172,7 +172,7 @@ A Combination stays relevant for 30 minutes after the last valid `GET /api/v1/pr
 
 - **Decision**: CHOSEN. Flexibility is the reason: the remembered set, the two caps, and the cadence are configuration, so the same code can run closer to Option A or Option D when the catalog or the Engine limits change.
 
-### Option C - On-demand single-flight
+### 7.5 Option C - On-demand single-flight
 
 No "hot" Combinations -  the read path looks up the latest Calculation. When it is missing or older than 5 minutes, that request calls the Engine for the one combination and waits. A shared lock collapses concurrent requests for the same combination into one call. The Calculation is stored on success. On failure the request gets a descriptive error, and nothing is served in its place unless we adopt the expired-rate answer in the open questions.
 
@@ -193,7 +193,7 @@ History is a trace of demand. A combination queried once an hour has about 24 po
 
 - **Decision**: REJECTED. inability to Handle 36 hot combinations and no use of batching is unsustainable.
 
-### Option D - Fetching most relevant with limited sweeps
+### 7.6 Option D - Fetching most relevant with limited sweeps
 
 This is a variant of Option B with two important distinctions: We now sort based on Relevancy (instead of a boolean check), and we introduce an allowance of POSTs per run.
 
@@ -214,7 +214,7 @@ The cap is always met, because the cap is an input. What gives is coverage. The 
 
 - **Decision**: REJECTED - See Option B decision
 
-### How the options relate
+### 7.7 How the options relate
 
 They are one design with the knobs turned differently.
 
@@ -227,7 +227,7 @@ They are one design with the knobs turned differently.
 
 ## 8. Detailed Design
 
-### Interfaces and contracts
+### 8.1 Interfaces and contracts
 
 #### `GET /api/v1/pricing`
 
@@ -336,7 +336,7 @@ Errors use the same `error` object. This route has no `last_expired_rate`. Param
 | 400 | `invalid_parameter` | Invalid limit. Must be between 1 and 100. | |
 | 400 | `invalid_parameter` | Invalid cursor. | The cursor does not parse, or the other query parameters differ from the page that issued it. |
 
-### Data model and storage
+### 8.2 Data model and storage
 
 `period` stays a code enum: `Summer`, `Autumn`, `Winter`, `Spring`.
 
@@ -362,7 +362,7 @@ Unique index on `(hotel, room, period)`.
 
 Index on `(combination_id, calculated_at)`. The current price is the newest row with `expires_at` in the future. Every accepted price is a new row.
 
-### Infrastructure
+### 8.3 Infrastructure
 
 Four containers. The service and the cron run the same image with different commands (`bin/rails server` and `bin/jobs`). The service scales with traffic. The cron stays at one replica. Postgres and Redis are separate.
 
@@ -373,7 +373,7 @@ Four containers. The service and the cron run the same image with different comm
 - **Redis** holds the two Pause budgets, the Stoplight state, and the miss-path lock. Persistence is on, so a restart keeps today's spend. Redis does not store prices. In this section, "rate" means Engine requests per period.
   - For now its only goal is coordination of those critical keys and Engine-request rates. As the service grows, we can store the hot list of relevant Combinations here for further optimization.
 
-### Configuration
+### 8.4 Configuration
 
 Read at boot from the environment. Defaults:
 
@@ -391,11 +391,11 @@ Read at boot from the environment. Defaults:
 
 The process refuses to boot when the two caps sum to more than 1,000. The caps and the interval are the knobs expected to move. The others live in the same config object so a later change is the same kind of edit.
 
-### Miss-path lock
+### 8.5 Miss-path lock
 
 Redis lock per Combination, taken only by the sync path. The winner asks the Engine client and records the outcome (the new Calculation, or the error code). Other misses already waiting block until that outcome appears, or until the 2-second sync timeout, and return the same result. A waiter that reaches the timeout without a shared outcome never called the Engine. That response is `lock_timeout`, and `Retry-After` is the sync timeout. The lock expires after 4 seconds, longer than the sync timeout, so a connect that stays open past 2 seconds does not lose the key, and a crashed winner does not stick. The cron never acquires it. A sweep and a miss may both send for the same Combination; they spend different budgets.
 
-### Request path (`GET /api/v1/pricing`)
+### 8.6 Request path (`GET /api/v1/pricing`)
 
 1. Validate `period`, `hotel`, and `room` against the seeded Combinations. Invalid or blank parameters return the 400s above. They do not update `last_queried_at`.
 2. Set `last_queried_at` to now.
@@ -408,7 +408,7 @@ Redis lock per Combination, taken only by the sync path. The winner asks the Eng
    - `engine_timeout` means the call went out and did not finish. `engine_error` means the call went out and did not yield a usable rate.
 6. Waiters share that outcome. A waiter that reaches the sync timeout without a shared outcome never called the Engine. The response is `lock_timeout`. `Retry-After` is the sync timeout in seconds. Holding the lock does not by itself cause a POST.
 
-### Cron
+### 8.7 Cron
 
 Every refresh interval, default 4 minutes:
 
@@ -418,7 +418,7 @@ Every refresh interval, default 4 minutes:
 4. Success stores each matched integer rate, including when the amount is unchanged. A shorter list of valid rates is still a success.
 5. Another failure retries that batch once. That retry is its own client call. A send counts only when the client posts, including a timeout or an error response. The sync path does not retry. The HTTP client does not retry on its own.
 
-### Circuit breaker
+### 8.8 Circuit breaker
 
 [Stoplight](https://github.com/bolshakov/stoplight) with Redis as the data store, named `engine`. The Engine client runs every send through it. The miss path and the sweep do not check the light themselves. Both workloads increment the same failure count.
 
@@ -426,7 +426,7 @@ A failed send is a timeout, a connection error, a non-success HTTP status, or a 
 
 A request for one Combination whose rates name a different triple is `engine_error` for the whole call. A shorter list of valid rates is still a success, and the caller stores the entries it can match. One invalid entry fails the whole call. The client does not return the valid entries and drop the rest.
 
-### Engine request budgeting
+### 8.9 Engine request budgeting
 
 [Pause](https://rubydoc.info/gems/pause/0.5.1) on Redis. `Pause.configure` is a singleton, so the two budgets (Cronjob and Service misses) are two `Pause::Action` classes with different scopes, not two Pause configurations.
 
@@ -436,22 +436,22 @@ The Engine client increments when a POST is sent, including a timeout or an erro
 
 There is no traffic trace in the assignment. The miss cap is what stops a cold crawl from spending the day.
 
-### UTC
+### 8.10 UTC
 
 All timestamps are UTC. Timezone conversion is left to the client.
 
-### Pricing history
+### 8.11 Pricing history
 
 **Deferred for this release.** No sampling. When implemented, the history route returns stored rows newest first, default `limit` 1, maximum 100. Retention remains out of scope.
 
-### Failure handling, idempotency, and retries
+### 8.12 Failure handling, idempotency, and retries
 
 - A fresh Calculation is served even when a later refresh fails.
 - The only automatic retry is the cron's single extra POST of a failed batch. Each of those POSTs counts.
 - Two successful sends for the same Combination insert two Calculations. The newest `calculated_at` inside the window is the one served.
 - `rate_pending`, `engine_unavailable`, and `lock_timeout` are the responses that mean this request did not call the Engine. `engine_timeout` and `engine_error` mean it did.
 
-## 10. Security, Privacy, and Compliance
+## 9. Security, Privacy, and Compliance
 
 - **Authentication and authorization.** The current-rate route requires no auth in this delivery. The deferred history route would also ship without auth until Authz is added. There are no inbound webhooks.
 - **Engine token.** Read from the environment when the HTTP client is built. Not a literal in source. Hotel, room, and period allowlists come from the seeded `combinations` rows.
@@ -459,7 +459,7 @@ All timestamps are UTC. Timezone conversion is left to the client.
 - **Audit.** `calculations` is the record of prices we accepted. No separate audit log in this delivery.
 - **Compliance.** None identified for this delivery.
 
-## 12. Testing Strategy
+## 10. Testing Strategy
 
 One Minitest command, run inside the app container: `docker compose exec interview-dev ./bin/rails test`. The suite does not start Puma or `bin/jobs`.
 
@@ -473,7 +473,7 @@ Test and production use different Redis indexes. Setup flushes the test index. T
 
 The suite covers the behavior specified in this document. Tickets name the examples. A manual pass boots compose, requests a cold Combination from the live Engine, repeats that request to confirm a single send, and runs the job once.
 
-## 16. Decisions / Assumptions
+## 11. Decisions / Assumptions
 
 Resolved:
 
@@ -489,10 +489,10 @@ Resolved:
 - Sync timeout 2 seconds, cron timeout 10 seconds, one cron retry, no client retry.
 - One shared Stoplight: 5 consecutive failures, 5 minutes of cool-off.
 - `room` is a room type. 
-- In-process Minitest. SQLite and a dedicated Redis index are real. WebMock replaces the Engine. One manual pass hits the live Engine. (section 12)
+- In-process Minitest. SQLite and a dedicated Redis index are real. WebMock replaces the Engine. One manual pass hits the live Engine. (section 10)
 
 Deferred:
 
-- Numeric SLOs (section 6).
+- Numeric SLOs (§5.4).
 - Observability beyond what we add while writing the code.
 - `GET /api/v1/pricing/history` (sections 5.1, 5.4, 8).
