@@ -1,10 +1,6 @@
-# Asks the Engine for rates. The caller chooses the timeout and which Pause
-# action this client spends. The shared breaker and that budget live here:
-# the client either posts or returns a failure. Callers branch on the Result.
-#
-# A success is always a list of rates. Each amount is an integer. A string of
-# digits is accepted as that integer. One invalid entry fails the whole call.
+# Client for the Engine service.
 class EngineClient
+  # A Rate is a single rate for a single Combination.
   Rate = Data.define(:period, :hotel, :room, :rate)
 
   # Timeouts are a late or absent response. Everything else that never yields
@@ -30,6 +26,8 @@ class EngineClient
     new(rate_limiter: CalculationCronRateLimiter.current)
   end
 
+  # The Breaker is shared between all Engine clients.
+  # The Rate Limiter is configured by each caller.
   def initialize(
     base_url: ENV["RATE_API_URL"],
     token: ENV["RATE_API_TOKEN"],
@@ -42,9 +40,9 @@ class EngineClient
     @rate_limiter = rate_limiter
   end
 
-  # One Combination or several. Success holds a list of rates. An open breaker,
-  # including one that opens as this send starts, posts nothing and does not
-  # count. A spent budget is the same kind of refusal.
+  # Queries the Engine for rates of the given Combinations.
+  # Success holds a list of Rate objects.
+  # Failure holds the error that occurred.
   def list_rates(combinations, timeout_seconds:, request_id: nil)
     attributes = build_engine_attributes_for(combinations)
     raise ArgumentError, "at least one combination is required" if attributes.empty?
@@ -140,6 +138,7 @@ class EngineClient
   # Every entry has to be a rate. One bad entry fails the call. A request for
   # one Combination whose rates name some other triple fails the same way.
   # A shorter list of valid rates is still a success.
+  # TODO - refactor this code. It's a mess.
   def rates_result(response, request_id, attributes)
     return EngineErrors::INTERNAL_ERROR.failure(request_id:) unless response.success?
 
@@ -148,8 +147,10 @@ class EngineClient
     return EngineErrors::INTERNAL_ERROR.failure(request_id:) if body["rates"].empty?
 
     rates = []
+    # Build a list of Rate objects from the Engine's response.
     body["rates"].each do |entry|
       rate = rate_from(entry)
+      # TODO - maybe log and skip this rate instead of failing the whole call?
       return EngineErrors::INTERNAL_ERROR.failure(request_id:) if rate.nil?
 
       rates << rate

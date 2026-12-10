@@ -15,20 +15,22 @@ class PricingService
     @calculation_miss_lock = calculation_miss_lock
   end
 
-  # Failure for a bad query or a failed send. Success holds the Calculation
-  # that was served or just stored.
+  # Gets the current Calculation for the given Combination.
+  # Success holds the Calculation that was served or just stored.
+  # Failure holds the error that occurred.
   def call
-    return complete(missing_parameter) if missing?
+    return log_and_return(missing_parameter) if is_missing_params?
 
+    # Validates the parameters against the catalog of valid rooms, hotels, and periods.
     checked = @catalog.validate(period: @period, hotel: @hotel, room: @room, request_id: @request_id)
-    return complete(checked) if checked.failure?
+    return log_and_return(checked) if checked.failure?
 
     combination = Combination.find_by!(period: @period, hotel: @hotel, room: @room)
     now = Time.current
     combination.update!(last_queried_at: now)
 
     calculation = combination.current_calculation(now)
-    return complete(Result.success(calculation)) if calculation
+    return log_and_return(Result.success(calculation)) if calculation
 
     fetch_from_engine(combination)
   end
@@ -46,7 +48,7 @@ class PricingService
 
   private
 
-  def missing?
+  def is_missing_params?
     @period.blank? || @hotel.blank? || @room.blank?
   end
 
@@ -54,8 +56,7 @@ class PricingService
     PricingErrors::MISSING_PARAMETER.failure(request_id: @request_id)
   end
 
-  # The stamp above is left in place when this ask fails. The winner re-reads
-  # freshness, then asks the client. The lock hold itself does not send.
+  # Attempt to acquire the lock and fetch the Calculation from the Engine.
   def fetch_from_engine(combination)
     @calculation_miss_lock.try_acquire(combination, request_id: @request_id) do
       fetch_and_store(combination)
@@ -64,11 +65,12 @@ class PricingService
 
   def fetch_and_store(combination)
     # This request may already have cached "no row" before the lock was free.
-    # Another request can commit a Calculation in between. Read past that cache.
+    # Another request could have written a Calculation since.
+    # Turn off the cache, and attempt to get the most recent Calculation.
     current = ActiveRecord::Base.uncached { combination.current_calculation(Time.current) }
     if current
       Rails.logger.info(
-        "pricing miss already fresh",
+        "Found a fresh Calculation in the database",
         request_id: @request_id,
         combination_id: combination.id,
         period: combination.period,
@@ -79,17 +81,17 @@ class PricingService
       return Result.success(current)
     end
 
+    # If no Calculation is found, call the Engine client to fetch a new one.
     result = @engine.list_rates(
       { period: @period, hotel: @hotel, room: @room },
       timeout_seconds: Pricing::Settings.current.sync_timeout_seconds,
       request_id: @request_id
     )
-    apply_client_result(combination, result)
+    apply_engine_result(combination, result)
   end
 
-  # budget_spent is the client's refusal, not an HTTP code. A success list
-  # that does not name this Combination is engine_error, and nothing is stored.
-  def apply_client_result(combination, result)
+
+  def apply_engine_result(combination, result)
     if result.failure?
       case result.error
       when EngineErrors::BUDGET_SPENT
@@ -104,6 +106,7 @@ class PricingService
     end
 
     match = result.value.find { |rate| names?(rate, combination) }
+    # If the Engine didn't return a rate for this Combination, return an error.
     stored = match ? store_rate(combination, match.rate) : engine_error
     log_miss(stored)
     stored
@@ -144,7 +147,7 @@ class PricingService
     )
   end
 
-  def complete(result)
+  def log_and_return(result)
     log_outcome(result)
     result
   end

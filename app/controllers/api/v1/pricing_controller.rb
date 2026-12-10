@@ -9,8 +9,7 @@ class Api::V1::PricingController < ApplicationController
     LockErrors::TIMEOUT => :gateway_timeout
   }.freeze
 
-  # These responses may include the previous Calculation. Parameter errors never do.
-  # The field stays on the HTTP body, not on the Result.
+  
   EXPIRED_RATE_ERRORS = [
     PricingErrors::RATE_PENDING,
     EngineErrors::UNAVAILABLE,
@@ -38,9 +37,11 @@ class Api::V1::PricingController < ApplicationController
 
   private
 
-  # rate_pending waits for the next sweep. engine_unavailable waits out the
-  # cool-off still left on the shared breaker, read after that failure is known.
-  # lock_timeout waits out the sync timeout. Each is a positive number of seconds.
+  # rate_pending waits for the next sweep of the cron job. 
+  # engine_unavailable waits out the cool-off still left on the circuit breaker,
+  # read after that failure is known.
+  # lock_timeout waits out the sync timeout. 
+  # Each is a positive number of seconds.
   def apply_retry_after(failure, service)
     seconds = case failure.error
     when PricingErrors::RATE_PENDING

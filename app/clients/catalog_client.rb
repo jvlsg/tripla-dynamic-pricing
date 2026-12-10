@@ -1,6 +1,6 @@
 # Hotel and room allowlists, plus period, live here instead of the controller.
-# Today the values come from the seeded catalog. Later this can call another
-# service for the same check.
+# Today the values come from the seeded catalog. 
+# In the future, this can call another service to get the valid rooms, hotels
 class CatalogClient
   def initialize(rows: Combination::Catalog.rows)
     @rows = rows
