@@ -4,6 +4,9 @@
 #
 #   docker compose exec -T interview-dev ./bin/live-test
 #   docker compose exec -T interview-dev ./bin/live-test test/live/some_test.rb
+#
+# The default run loads every other live test in one process, then the
+# daily-cap simulation in a second process. 
 
 ENV["LIVE_STACK"] = "1"
 ENV["RAILS_ENV"] = "development"
@@ -12,13 +15,20 @@ ENV["RAILS_LOG_LEVEL"] ||= "error"
 root = File.expand_path("..", __dir__)
 Dir.chdir(root)
 
-# The daily-cap file opts in through LIVE_STACK on its own. This run does not load it.
-files = if ARGV.first && !ARGV.first.start_with?("-")
-  [File.expand_path(ARGV.shift, root)]
-else
-  Dir[File.join(root, "test/live/*_test.rb")].sort.reject do |file|
-    File.basename(file) == "serves_past_rate_api_daily_cap_test.rb"
-  end
-end
+daily_cap = File.join(root, "test/live/serves_past_rate_api_daily_cap_test.rb")
 
-files.each { |file| require file }
+if ARGV.first && !ARGV.first.start_with?("-")
+  require File.expand_path(ARGV.shift, root)
+elsif ENV["LIVE_TEST_GROUP"] == "core"
+  Dir[File.join(root, "test/live/*_test.rb")].sort.each do |file|
+    next if File.basename(file) == File.basename(daily_cap)
+
+    require file
+  end
+elsif ENV["LIVE_TEST_GROUP"] == "daily"
+  require daily_cap
+else
+  core_ok = system({ "LIVE_TEST_GROUP" => "core" }, Gem.ruby, __FILE__)
+  daily_ok = system({ "LIVE_TEST_GROUP" => "daily" }, Gem.ruby, __FILE__)
+  exit 1 unless core_ok && daily_ok
+end
