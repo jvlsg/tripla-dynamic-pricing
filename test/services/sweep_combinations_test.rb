@@ -105,7 +105,7 @@ class SweepCombinationsTest < ActiveSupport::TestCase
     engine = recording_engine(
       calls,
       outcomes: [
-        EngineErrors::TIMEOUT.failure(request_id: nil, message: "timed out"),
+        EngineClient::Errors::TIMEOUT.failure(request_id: nil, message: "timed out"),
         rates_for(@summer, 17_000)
       ]
     )
@@ -131,7 +131,7 @@ class SweepCombinationsTest < ActiveSupport::TestCase
       if first.period == "Summer"
         build_rates.call(first, 15_000)
       else
-        EngineErrors::INTERNAL_ERROR.failure(request_id: nil, message: "down")
+        EngineClient::Errors::INTERNAL_ERROR.failure(request_id: nil, message: "down")
       end
     end
 
@@ -149,7 +149,7 @@ class SweepCombinationsTest < ActiveSupport::TestCase
   end
 
   test "a failed tick leaves a still-fresh Calculation available to readers" do
-    failure = EngineErrors::TIMEOUT.failure(request_id: nil, message: "timed out")
+    failure = EngineClient::Errors::TIMEOUT.failure(request_id: nil, message: "timed out")
     engine = recording_engine([], outcomes: [failure, failure])
 
     travel_to(@now) do
@@ -171,7 +171,7 @@ class SweepCombinationsTest < ActiveSupport::TestCase
       if combinations.first.period == "Summer"
         build_rates.call(combinations.first, 15_000)
       else
-        EngineErrors::BUDGET_SPENT.failure(request_id: nil, message: "spent")
+        EngineClient::Errors::BUDGET_SPENT.failure(request_id: nil, message: "spent")
       end
     end
 
@@ -194,7 +194,7 @@ class SweepCombinationsTest < ActiveSupport::TestCase
     engine = Object.new
     engine.define_singleton_method(:list_rates) do |combinations, **|
       calls << combinations
-      EngineErrors::UNAVAILABLE.failure(request_id: nil)
+      EngineClient::Errors::UNAVAILABLE.failure(request_id: nil)
     end
 
     travel_to(@now) do

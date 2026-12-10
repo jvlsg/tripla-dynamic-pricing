@@ -1,5 +1,5 @@
 # Failures the Engine client returns. Callers branch on the error.
-module EngineErrors
+module EngineClient::Errors
   TIMEOUT = Result::Error.new(
     code: "engine_timeout",
     message: "The pricing model did not respond in time."

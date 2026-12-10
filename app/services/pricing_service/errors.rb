@@ -1,7 +1,7 @@
 # Failures PricingService returns for the query itself. Engine and catalog
 # failures stay in their own modules. A spent budget is remapped to
 # RATE_PENDING before it leaves this service.
-module PricingErrors
+module PricingService::Errors
   MISSING_PARAMETER = Result::Error.new(
     code: "missing_parameter",
     message: "Missing required parameters: period, hotel, and room."

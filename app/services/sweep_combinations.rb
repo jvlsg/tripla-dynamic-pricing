@@ -29,13 +29,13 @@ class SweepCombinations
     end
 
     case send_batches(relevant)
-    when EngineErrors::BUDGET_SPENT
+    when EngineClient::Errors::BUDGET_SPENT
       Rails.logger.warn(
         "sweep stopped: cron rate limited",
         relevant_count: relevant.size,
         combination_ids: combination_ids
       )
-    when EngineErrors::UNAVAILABLE
+    when EngineClient::Errors::UNAVAILABLE
       Rails.logger.error(
         "sweep stopped: breaker open",
         relevant_count: relevant.size,
@@ -79,7 +79,7 @@ class SweepCombinations
         end
 
         case result.error
-        when EngineErrors::BUDGET_SPENT, EngineErrors::UNAVAILABLE
+        when EngineClient::Errors::BUDGET_SPENT, EngineClient::Errors::UNAVAILABLE
           return result.error
         end
 

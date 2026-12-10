@@ -59,7 +59,7 @@ class CronSweepsRecentlyQueriedCombinationsTest < Minitest::Test
   # An open breaker or a spent cron budget finishes the job without a send.
   # Action#rate_limited? can write the 24h block, so this reads the adapter.
   def assert_can_send
-    if EngineBreaker.current.open?
+    if EngineClient::Breaker.current.open?
       flunk "The engine breaker is open. The sweep would send nothing."
     end
 
@@ -96,12 +96,12 @@ class CronSweepsRecentlyQueriedCombinationsTest < Minitest::Test
   end
 
   def cron_sends
-    action = CalculationCronRateLimiter.current
+    action = EngineClient::CronRateLimiter.current
     Pause.adapter.key_history(action.scope, action.identifier).sum(&:count)
   end
 
   def cron_blocked?
-    action = CalculationCronRateLimiter.current
+    action = EngineClient::CronRateLimiter.current
     Pause.adapter.rate_limited?(action.scope, action.identifier)
   end
 

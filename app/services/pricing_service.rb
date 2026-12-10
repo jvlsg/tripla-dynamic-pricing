@@ -4,7 +4,7 @@ class PricingService
     period:, hotel:, room:, request_id:,
     catalog: CatalogClient.new,
     engine: EngineClient.for_miss,
-    calculation_miss_lock: CalculationMissLock.new
+    calculation_miss_lock: PricingService::MissLock.new
   )
     @period = period
     @hotel = hotel
@@ -39,7 +39,7 @@ class PricingService
 
   # Seconds until the breaker will allow another send. At least one.
   def circuit_breaker_retry_after
-    EngineBreaker.current.retry_after
+    EngineClient::Breaker.current.retry_after
   end
 
   # Newest stored Calculation that is no longer current. Nil when none is stored.
@@ -60,7 +60,7 @@ class PricingService
   end
 
   def missing_parameter
-    PricingErrors::MISSING_PARAMETER.failure(request_id: @request_id)
+    PricingService::Errors::MISSING_PARAMETER.failure(request_id: @request_id)
   end
 
   # Attempt to acquire the lock and fetch the Calculation from the Engine.
@@ -93,9 +93,9 @@ class PricingService
   def apply_engine_result(combination, result)
     if result.failure?
       case result.error
-      when EngineErrors::BUDGET_SPENT
+      when EngineClient::Errors::BUDGET_SPENT
         return blocked_miss
-      when EngineErrors::UNAVAILABLE
+      when EngineClient::Errors::UNAVAILABLE
         @logger.info("short-circuited pricing miss", code: result.code)
         return result
       else
@@ -124,12 +124,12 @@ class PricingService
   end
 
   def engine_error
-    EngineErrors::INTERNAL_ERROR.failure(request_id: @request_id)
+    EngineClient::Errors::INTERNAL_ERROR.failure(request_id: @request_id)
   end
 
   def blocked_miss
-    @logger.info("blocked pricing miss", code: PricingErrors::RATE_PENDING.code)
-    PricingErrors::RATE_PENDING.failure(request_id: @request_id)
+    @logger.info("blocked pricing miss", code: PricingService::Errors::RATE_PENDING.code)
+    PricingService::Errors::RATE_PENDING.failure(request_id: @request_id)
   end
 
   def log_and_return(result)

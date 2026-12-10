@@ -34,7 +34,7 @@ class OpenBreakerReturnsEngineUnavailableTest < Minitest::Test
     cold.calculations.delete_all
     fresh.calculations.delete_all
     stored = fresh.calculations.create!(rate: STORED_RATE, calculated_at: Time.current.utc)
-    already_open = EngineBreaker.current.open?
+    already_open = EngineClient::Breaker.current.open?
 
     with_open_breaker do
       sends_before = miss_sends
@@ -54,7 +54,7 @@ class OpenBreakerReturnsEngineUnavailableTest < Minitest::Test
       assert_equal sends_before, sends_after, detail
     end
 
-    refute EngineBreaker.current.open? unless already_open
+    refute EngineClient::Breaker.current.open? unless already_open
   end
 
   private
@@ -66,8 +66,8 @@ class OpenBreakerReturnsEngineUnavailableTest < Minitest::Test
   # Threshold failures on the shared Stoplight, same as a stopped rate-api.
   # clear removes that light's metadata, including the cool-off.
   def with_open_breaker
-    light = Stoplight(EngineBreaker::NAME)
-    already_open = EngineBreaker.current.open?
+    light = Stoplight(EngineClient::Breaker::NAME)
+    already_open = EngineClient::Breaker.current.open?
     unless already_open
       Pricing::Settings.current.breaker_threshold.times do
         light.run { raise "failed send" }
@@ -81,7 +81,7 @@ class OpenBreakerReturnsEngineUnavailableTest < Minitest::Test
   end
 
   def miss_sends
-    action = CalculationMissRateLimiter.current
+    action = EngineClient::MissRateLimiter.current
     Pause.adapter.key_history(action.scope, action.identifier).sum(&:count)
   end
 

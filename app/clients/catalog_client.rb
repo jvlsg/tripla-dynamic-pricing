@@ -12,7 +12,7 @@ class CatalogClient
     message = rejection_message(period:, hotel:, room:)
     return Result.success(true) if message.nil?
 
-    CatalogErrors::INVALID_PARAMETER.failure(request_id:, message:)
+    CatalogClient::Errors::INVALID_PARAMETER.failure(request_id:, message:)
   end
 
   private
@@ -46,18 +46,18 @@ class CatalogClient
   def invalid_period(period)
     return if periods.include?(period)
 
-    CatalogErrors.invalid_period(periods)
+    CatalogClient::Errors.invalid_period(periods)
   end
 
   def invalid_hotel(hotel)
     return if hotels.include?(hotel)
 
-    CatalogErrors::INVALID_HOTEL
+    CatalogClient::Errors::INVALID_HOTEL
   end
 
   def invalid_room(room)
     return if rooms.include?(room)
 
-    CatalogErrors::INVALID_ROOM
+    CatalogClient::Errors::INVALID_ROOM
   end
 end

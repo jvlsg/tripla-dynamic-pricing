@@ -1,21 +1,21 @@
 class Api::V1::PricingController < ApplicationController
   STATUS_BY_ERROR = {
-    PricingErrors::MISSING_PARAMETER => :bad_request,
-    CatalogErrors::INVALID_PARAMETER => :bad_request,
-    PricingErrors::RATE_PENDING => :service_unavailable,
-    EngineErrors::UNAVAILABLE => :service_unavailable,
-    EngineErrors::TIMEOUT => :gateway_timeout,
-    EngineErrors::INTERNAL_ERROR => :bad_gateway,
-    LockErrors::TIMEOUT => :gateway_timeout
+    PricingService::Errors::MISSING_PARAMETER => :bad_request,
+    CatalogClient::Errors::INVALID_PARAMETER => :bad_request,
+    PricingService::Errors::RATE_PENDING => :service_unavailable,
+    EngineClient::Errors::UNAVAILABLE => :service_unavailable,
+    EngineClient::Errors::TIMEOUT => :gateway_timeout,
+    EngineClient::Errors::INTERNAL_ERROR => :bad_gateway,
+    PricingService::MissLock::TIMEOUT => :gateway_timeout
   }.freeze
 
   
   EXPIRED_RATE_ERRORS = [
-    PricingErrors::RATE_PENDING,
-    EngineErrors::UNAVAILABLE,
-    EngineErrors::TIMEOUT,
-    EngineErrors::INTERNAL_ERROR,
-    LockErrors::TIMEOUT
+    PricingService::Errors::RATE_PENDING,
+    EngineClient::Errors::UNAVAILABLE,
+    EngineClient::Errors::TIMEOUT,
+    EngineClient::Errors::INTERNAL_ERROR,
+    PricingService::MissLock::TIMEOUT
   ].freeze
 
   def index
@@ -44,12 +44,12 @@ class Api::V1::PricingController < ApplicationController
   # Each is a positive number of seconds.
   def apply_retry_after(failure, service)
     seconds = case failure.error
-    when PricingErrors::RATE_PENDING
+    when PricingService::Errors::RATE_PENDING
       interval = Pricing::Settings.current.refresh_interval_minutes * 60
       interval - (Time.current.to_i % interval)
-    when EngineErrors::UNAVAILABLE
+    when EngineClient::Errors::UNAVAILABLE
       service.circuit_breaker_retry_after
-    when LockErrors::TIMEOUT
+    when PricingService::MissLock::TIMEOUT
       Pricing::Settings.current.sync_timeout_seconds
     end
     response.set_header("Retry-After", seconds.to_s) if seconds
