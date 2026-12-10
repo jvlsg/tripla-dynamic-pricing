@@ -1,22 +1,35 @@
 # One Redis lock per Combination, taken only by the sync path.
 # The winner writes the outcome for waiters already blocked on that attempt.
-# The key expires after the sync timeout, so a crashed winner does not stick.
+# Acquire and the owner read are one script, so a waiter cannot miss the
+# holder between two commands.
+# The key expires after LOCK_TTL_SECONDS, so a crashed winner does not stick.
 class CalculationMissLock
   PAUSE_FOR = 0.02
 
-  # Drop the lock only when its value is still the token that acquired it.
-  UNLOCK = <<~LUA.freeze
-    if redis.call("get", KEYS[1]) == ARGV[1] then
-      return redis.call("del", KEYS[1])
-    else
-      return 0
+  # The sync call is allowed 2 seconds, but a connect can stay open past that
+  # (about 3.5 seconds for Net::OpenTimeout). The key has to outlive the POST
+  # so a later miss cannot acquire and send while the first call is still in
+  # flight. 4 seconds covers that without refreshing the lease. Waiters still
+  # give up at the sync timeout.
+  LOCK_TTL_SECONDS = 4
+
+  # Set the key, or read whoever holds it. One script: another client cannot
+  # unlock in the gap that two separate commands would leave.
+  ACQUIRE_SCRIPT = <<~LUA.freeze
+    if redis.call("set", KEYS[1], ARGV[1], "NX", "EX", ARGV[2]) then
+      return {1, ARGV[1]}
     end
+    return {0, redis.call("get", KEYS[1])}
   LUA
 
-  def self.key_for(combination)
+  def self.lock_key_for(combination)
     "pricing:miss-lock:#{combination.id}"
   end
 
+  def outcome_key(combination, token)
+    "#{self.class.lock_key_for(combination)}:#{token}"
+  end
+  
   def initialize(redis: Rails.application.config.x.redis)
     @redis = redis
   end
@@ -24,60 +37,90 @@ class CalculationMissLock
   # The caller that sets the key runs the block and records its Result.
   # Anyone else waits on that attempt, or times out without sending.
   def try_acquire(combination, request_id:)
-    combination_key = self.class.key_for(combination)
+    # Deadline for the winner's engine request to complete
     deadline = Time.current + timeout_seconds
+    attempt = 0
 
     loop do
+      attempt += 1
       token = SecureRandom.uuid
-      # NX = Only set the key if it does not already exist. 
-      # The value is the token required to unlock.
-      # EX = expire timeout, so a crashed owner cannot hold the key.
-      if @redis.set(combination_key, token, nx: true, ex: timeout_seconds)
-        return hold(combination_key, token) { yield }
+      acquired, owner_token = acquire(combination, token)
+
+      if acquired
+        log_event("acquired pricing miss lock", combination, request_id, attempt: attempt, token: token)
+        return hold(combination, token, request_id) { yield }
       end
 
-      owner_token = @redis.get(combination_key)
-      # Wait for the owner to record the outcome.
-      return wait(combination, request_id, outcome_key(combination_key, owner_token), deadline) if owner_token
-      return timeout_failure(request_id) if Time.current >= deadline
+      if owner_token
+        return wait(combination, request_id, owner_token, deadline)
+      end
 
-      # The key vanished between the NX attempt and the read. Try again.
+      # The key was already gone, so this attempt did not overlap a holder.
+      log_event("pricing miss lock missing", combination, request_id, attempt: attempt)
+      return timeout_failure(combination, request_id) if Time.current >= deadline
+
       sleep PAUSE_FOR
     end
   end
 
   private
 
-  # The block has already saved the Calculation. Redis keeps that record so a waiter
-  # can rebuild it without reading the database.
-  def hold(key, token)
-    result = yield
-    @redis.set(outcome_key(key, token), encode(result), ex: timeout_seconds)
-    result
-  ensure
-    @redis.eval(UNLOCK, keys: [key], argv: [token])
+  # Acquire the lock on Redis for this Combination and token.
+  def acquire(combination, token)
+    status, owner = @redis.eval(
+      ACQUIRE_SCRIPT,
+      keys: [self.class.lock_key_for(combination)],
+      argv: [token, LOCK_TTL_SECONDS]
+    )
+    [status.to_i == 1, owner]
   end
 
-  def wait(combination, request_id, key, deadline)
-    result = poll(key, request_id, deadline)
-    log_joined(combination, result)
+  # The block has already saved the Calculation. Redis keeps that record so a waiter
+  # can rebuild it without reading the database.
+  def hold(combination, token, request_id)
+    result = yield
+    @redis.set(outcome_key(combination, token), encode(result), ex: timeout_seconds)
+    log_event("stored calculation result in Redis", combination, request_id, token: token)
+    result
+  ensure
+    release_lock(combination, token, request_id)
+  end
+
+  def release_lock(combination, token, request_id)
+    deleted = @redis.delex(self.class.lock_key_for(combination), ifeq: token)
+    log_event(
+      "released pricing miss lock",
+      combination,
+      request_id,
+      token: token,
+      released: deleted.to_i == 1
+    )
+  end
+
+  # Wait for the lock to be released by the winner. 
+  # Polls the outcome key until it exists, or gives up once the sync timeout has passed.
+  def wait(combination, request_id, owner_token, deadline)
+    log_event("waiting on pricing miss lock", combination, request_id, owner_token: owner_token)
+    result = poll(
+      owner_token,
+      combination,
+      request_id,
+      deadline
+    )
+    log_event("poll result", combination, request_id, is_success: result.success?)
     result
   end
 
   # Poll the outcome key until it exists, or give up once the sync timeout has passed.
-  # Worst case scenario of 10 poll attempts.
-  def poll(key, request_id, deadline)
+  def poll(owner_token, combination, request_id, deadline)
+    outcome_key = outcome_key(combination, owner_token)
     loop do
-      raw = @redis.get(key)
+      raw = @redis.get(outcome_key)
       return decode(raw, request_id) if raw
-      return timeout_failure(request_id) if Time.current >= deadline
+      return timeout_failure(combination, request_id) if Time.current >= deadline
 
       sleep PAUSE_FOR
     end
-  end
-
-  def outcome_key(lock_key, token)
-    "#{lock_key}:#{token}"
   end
 
   # Success stores the saved Calculation. Failure stores code and message, not request_id.
@@ -104,19 +147,23 @@ class CalculationMissLock
 
   # The waiter never called the Engine. This is the lock giving up, not a send
   # that went out and did not finish.
-  def timeout_failure(request_id)
+  def timeout_failure(combination, request_id)
+    log_event("pricing miss lock timed out", combination, request_id)
     LockErrors::TIMEOUT.failure(request_id:)
   end
 
-  def log_joined(combination, result)
-    fields = {
+  def log_event(message, combination, request_id, **extra)
+    Rails.logger.info(message, **combination_fields(combination, request_id), **extra)
+  end
+
+  def combination_fields(combination, request_id)
+    {
+      request_id: request_id,
       combination_id: combination.id,
       period: combination.period,
       hotel: combination.hotel,
       room: combination.room
     }
-    fields[:code] = result.code if result.failure?
-    Rails.logger.info("joined pricing miss", **fields)
   end
 
   def timeout_seconds

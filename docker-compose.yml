@@ -21,9 +21,7 @@ services:
       retries: 10
 
   redis:
-    image: redis:7-alpine
-    # AOF keeps today's Engine-request spend across a restart. protected-mode
-    # is off so the Service on the compose network can reach this container.
+    image: redis:8.6-alpine
     command:
       - redis-server
       - --appendonly

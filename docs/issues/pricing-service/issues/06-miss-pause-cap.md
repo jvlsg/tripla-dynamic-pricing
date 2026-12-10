@@ -4,7 +4,7 @@
 
 On a valid query the order is: stamp `last_queried_at`, return a fresh Calculation when one exists, then take the miss lock. The winner re-reads freshness and asks the Engine client. The client checks the miss Pause action and either posts or returns `budget_spent`. That code is not an HTTP status. The miss path responds `rate_pending` and does not count a send the client refused. A timeout or an error response counts, because the Engine counts requests it receives. Concurrent misses count one send. A request that never sends does not increment the action. The open-breaker response is the same kind of client failure, from the call inside the lock.
 
-`rate_pending` is 503, message `No current rate for this room yet. It is queued for the next refresh.` `Retry-After` is the seconds until the next sweep, from the configured refresh interval: a positive integer number of seconds, at most that interval. `last_expired_rate` is present when an older Calculation exists and absent otherwise. The status and `Retry-After` stay the same whether or not `last_expired_rate` is present. A request that receives `rate_pending` has still stamped `last_queried_at`. A fresh Calculation is still 200 when the cap is already spent. `missing_parameter` and `invalid_parameter` still omit `last_expired_rate`.
+`rate_pending` is 503, message `The service can't request a rate now. Try again later.` `Retry-After` is the seconds until the next sweep, from the configured refresh interval: a positive integer number of seconds, at most that interval. `last_expired_rate` is present when an older Calculation exists and absent otherwise. The status and `Retry-After` stay the same whether or not `last_expired_rate` is present. A request that receives `rate_pending` has still stamped `last_queried_at`. A fresh Calculation is still 200 when the cap is already spent. `missing_parameter` and `invalid_parameter` still omit `last_expired_rate`.
 
 Pause follows the application clock. Examples move time with `travel_to` and do not sleep out the block.
 
@@ -15,7 +15,7 @@ A blocked miss is `Result.failure` with `rate_pending`, the message above, and t
 **Status:** resolved
 
 - [x] A send on the miss path increments the miss Pause action, including a timeout or a non-success response. A request that does not send leaves the count unchanged.
-- [x] Once the miss cap is spent, the response is 503 `rate_pending` with message `No current rate for this room yet. It is queued for the next refresh.`, `Retry-After` is a positive number of seconds no greater than the configured refresh interval, and the Engine receives no POST.
+- [x] Once the miss cap is spent, the response is 503 `rate_pending` with message `The service can't request a rate now. Try again later.`, `Retry-After` is a positive number of seconds no greater than the configured refresh interval, and the Engine receives no POST.
 - [x] `rate_pending` includes `last_expired_rate` when an older Calculation exists, and omits it when none is stored. The status and `Retry-After` are the same in both cases. The Combination's `last_queried_at` is updated.
 - [x] A fresh Calculation is still returned with 200 when the miss cap is already spent.
 - [x] Overlapping misses for one Combination count a single send. The client checks the cap when the winner asks it under the lock.

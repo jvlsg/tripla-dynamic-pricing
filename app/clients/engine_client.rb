@@ -88,7 +88,13 @@ class EngineClient
   end
 
   def request_rates(attributes, timeout_seconds, request_id)
-    Rails.logger.info("EngineClient.request_rates", attributes: attributes, timeout_seconds: timeout_seconds, request_id: request_id)
+    Rails.logger.info(
+      "EngineClient.request_rates",
+      attributes: attributes,
+      timeout_seconds: timeout_seconds,
+      request_id: request_id,
+      rate_limiter: @rate_limiter.class.name
+    )
     response = post(attributes, timeout_seconds)
     log_response(response, request_id)
     rates_result(response, request_id, attributes)
@@ -104,6 +110,8 @@ class EngineClient
   end
 
   def post(attributes, timeout_seconds)
+    # One attempt per call. Net::HTTP retries idempotent methods unless
+    # max_retries is 0. A pricing POST stays a single Engine request.
     HTTParty.post(
       pricing_url,
       body: { attributes: attributes }.to_json,
@@ -111,7 +119,8 @@ class EngineClient
         "Content-Type" => "application/json",
         "token" => @token
       },
-      timeout: coerce_timeout(timeout_seconds)
+      timeout: coerce_timeout(timeout_seconds),
+      max_retries: 0
     )
   end
 

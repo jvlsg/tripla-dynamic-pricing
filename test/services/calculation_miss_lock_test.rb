@@ -16,8 +16,8 @@ class CalculationMissLockTest < ActiveSupport::TestCase
   test "overlapping misses for one combination share one post" do
     with_winner_held_in_engine(rate_result) do |held|
       remaining_ms = redis.pttl(held.lock_key)
-      assert_operator remaining_ms, :>, 1_000
-      assert_operator remaining_ms, :<=, 2_000
+      assert_operator remaining_ms, :>, 3_000
+      assert_operator remaining_ms, :<=, CalculationMissLock::LOCK_TTL_SECONDS * 1_000
       refute redis.set(held.lock_key, "other", nx: true, ex: 2)
 
       held.start_waiter_and_block_until_it_waits
@@ -92,7 +92,7 @@ class CalculationMissLockTest < ActiveSupport::TestCase
       end
       2.times { raise "combination did not reach the engine" if fetch_started.pop(timeout: 2).nil? }
 
-      keys = [SUMMER, WINTER].map { |triple| CalculationMissLock.key_for(Combination.find_by!(triple)) }
+      keys = [SUMMER, WINTER].map { |triple| CalculationMissLock.lock_key_for(Combination.find_by!(triple)) }
       refute_equal keys.first, keys.last
       assert keys.all? { |key| redis.exists?(key) }
 
@@ -105,6 +105,39 @@ class CalculationMissLockTest < ActiveSupport::TestCase
     end
   end
 
+  # The first freshness read caches "no row" for this request. Another request
+  # commits a Calculation before the winner sends. The re-read has to see it.
+  test "a cached miss serves the calculation another request stored" do
+    engine = Object.new
+    engine.define_singleton_method(:list_rates) { |*, **| raise "engine was called" }
+    test_case = self
+    lock = Object.new
+    lock.define_singleton_method(:try_acquire) do |locked, request_id:, &block|
+      test_case.in_thread do
+        Combination.find(locked.id).calculations.create!(rate: 15_000, calculated_at: Time.current.utc)
+      end.value
+      # Same request, same timestamp: the cache still says there is no row.
+      raise "query cache did not hide the stored calculation" if locked.current_calculation(Time.current)
+
+      block.call
+    end
+
+    now = Time.utc(2026, 11, 29, 9, 0, 0)
+    result = travel_to(now) do
+      Rails.application.executor.wrap do
+        PricingService.new(
+          **SUMMER,
+          request_id: "second",
+          engine: engine,
+          calculation_miss_lock: lock
+        ).call
+      end
+    end
+
+    assert result.success?
+    assert_equal 15_000, result.value.rate
+  end
+
   test "a fresh calculation does not take the lock" do
     combination = Combination.find_by!(SUMMER)
     combination.calculations.create!(rate: 15_000, calculated_at: Time.current)
@@ -115,7 +148,7 @@ class CalculationMissLockTest < ActiveSupport::TestCase
 
     assert result.success?
     assert_equal 15_000, result.value.rate
-    refute redis.exists?(CalculationMissLock.key_for(combination))
+    refute redis.exists?(CalculationMissLock.lock_key_for(combination))
   end
 
   # A request runs on its own thread and its own database connection.
@@ -199,7 +232,7 @@ class CalculationMissLockTest < ActiveSupport::TestCase
         raise "winner did not reach the engine"
       end
 
-      @lock_key = CalculationMissLock.key_for(Combination.find_by!(SUMMER))
+      @lock_key = CalculationMissLock.lock_key_for(Combination.find_by!(SUMMER))
     end
 
     # Starts the waiter thread and returns once it is blocked in the poll sleep.
