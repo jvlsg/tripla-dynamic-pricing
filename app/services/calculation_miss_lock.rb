@@ -33,7 +33,6 @@ class CalculationMissLock
   # The caller that sets the key runs the block and records its Result.
   # Anyone else waits on that attempt, or times out without sending.
   def try_acquire(combination, request_id:)
-    combination_key = self.class.lock_key_for(combination)
     # Deadline for the winner's engine request to complete
     deadline = Time.current + timeout_seconds
     attempt = 0
@@ -41,11 +40,11 @@ class CalculationMissLock
     loop do
       attempt += 1
       token = SecureRandom.uuid
-      acquired, owner_token = acquire(combination_key, token)
+      acquired, owner_token = acquire(combination, token)
 
       if acquired
         log_event("acquired pricing miss lock", combination, request_id, attempt: attempt, token: token)
-        return hold(combination_key, token, combination, request_id) { yield }
+        return hold(combination, token, request_id) { yield }
       end
 
       if owner_token
@@ -62,25 +61,29 @@ class CalculationMissLock
 
   private
 
-  # Acquire the lock on Redis for the given key and token.
-  def acquire(key, token)
-    status, owner = @redis.eval(ACQUIRE_SCRIPT, keys: [key], argv: [token, LOCK_TTL_SECONDS])
+  # Acquire the lock on Redis for this Combination and token.
+  def acquire(combination, token)
+    status, owner = @redis.eval(
+      ACQUIRE_SCRIPT,
+      keys: [self.class.lock_key_for(combination)],
+      argv: [token, LOCK_TTL_SECONDS]
+    )
     [status.to_i == 1, owner]
   end
 
   # The block has already saved the Calculation. Redis keeps that record so a waiter
   # can rebuild it without reading the database.
-  def hold(key, token, combination, request_id)
+  def hold(combination, token, request_id)
     result = yield
-    @redis.set(outcome_key(key, token), encode(result), ex: timeout_seconds)
-    log_event("stored pricing miss outcome", combination, request_id, token: token)
+    @redis.set(outcome_key(combination, token), encode(result), ex: timeout_seconds)
+    log_event("stored calculation result in Redis", combination, request_id, token: token)
     result
   ensure
-    release_lock(key, token, combination, request_id)
+    release_lock(combination, token, request_id)
   end
 
-  def release_lock(key, token, combination, request_id)
-    deleted = @redis.delex(key, ifeq: token)
+  def release_lock(combination, token, request_id)
+    deleted = @redis.delex(self.class.lock_key_for(combination), ifeq: token)
     log_event(
       "released pricing miss lock",
       combination,
@@ -106,7 +109,7 @@ class CalculationMissLock
 
   # Poll the outcome key until it exists, or give up once the sync timeout has passed.
   def poll(owner_token, combination, request_id, deadline)
-    outcome_key = outcome_key(self.class.lock_key_for(combination), owner_token)
+    outcome_key = outcome_key(combination, owner_token)
     loop do
       raw = @redis.get(outcome_key)
       return decode(raw, request_id) if raw
@@ -116,8 +119,8 @@ class CalculationMissLock
     end
   end
 
-  def outcome_key(lock_key, token)
-    "#{lock_key}:#{token}"
+  def outcome_key(combination, token)
+    "#{self.class.lock_key_for(combination)}:#{token}"
   end
 
   # Success stores the saved Calculation. Failure stores code and message, not request_id.
