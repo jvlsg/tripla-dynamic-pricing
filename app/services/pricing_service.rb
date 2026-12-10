@@ -13,6 +13,7 @@ class PricingService
     @catalog = catalog
     @engine = engine
     @calculation_miss_lock = calculation_miss_lock
+    @logger = PricingLogger.for(request_id:, period:, hotel:, room:)
   end
 
   # Gets the current Calculation for the given Combination.
@@ -26,6 +27,7 @@ class PricingService
     return log_and_return(checked) if checked.failure?
 
     combination = Combination.find_by!(period: @period, hotel: @hotel, room: @room)
+    @logger = @logger.with(combination:)
     now = Time.current
     combination.update!(last_queried_at: now)
 
@@ -69,15 +71,7 @@ class PricingService
     # Turn off the cache, and attempt to get the most recent Calculation.
     current = ActiveRecord::Base.uncached { combination.current_calculation(Time.current) }
     if current
-      Rails.logger.info(
-        "Found a fresh Calculation in the database",
-        request_id: @request_id,
-        combination_id: combination.id,
-        period: combination.period,
-        hotel: combination.hotel,
-        room: combination.room,
-        calculation_id: current.id
-      )
+      @logger.info("Found a fresh Calculation in the database", calculation_id: current.id)
       return Result.success(current)
     end
 
@@ -95,13 +89,12 @@ class PricingService
     if result.failure?
       case result.error
       when EngineErrors::BUDGET_SPENT
-        return blocked_miss(combination)
+        return blocked_miss
       when EngineErrors::UNAVAILABLE
-        log_short_circuit(combination)
+        @logger.info("short-circuited pricing miss", code: result.code)
         return result
       else
-        log_miss(result)
-        return result
+        return log_miss(result)
       end
     end
 
@@ -109,7 +102,6 @@ class PricingService
     # If the Engine didn't return a rate for this Combination, return an error.
     stored = match ? store_rate(combination, match.rate) : engine_error
     log_miss(stored)
-    stored
   end
 
   def names?(rate, combination)
@@ -126,48 +118,27 @@ class PricingService
     EngineErrors::INTERNAL_ERROR.failure(request_id: @request_id)
   end
 
-  def blocked_miss(combination)
-    Rails.logger.info(
-      "blocked pricing miss",
-      period: combination.period,
-      hotel: combination.hotel,
-      room: combination.room,
-      code: PricingErrors::RATE_PENDING.code
-    )
+  def blocked_miss
+    @logger.info("blocked pricing miss", code: PricingErrors::RATE_PENDING.code)
     PricingErrors::RATE_PENDING.failure(request_id: @request_id)
   end
 
-  def log_short_circuit(combination)
-    Rails.logger.info(
-      "short-circuited pricing miss",
-      period: combination.period,
-      hotel: combination.hotel,
-      room: combination.room,
-      code: EngineErrors::UNAVAILABLE.code
-    )
-  end
-
   def log_and_return(result)
-    log_outcome(result)
-    result
-  end
-
-  def log_outcome(result)
-    fields = { period: @period, hotel: @hotel, room: @room }
     if result.failure?
-      Rails.logger.info("rejected pricing query", **fields, code: result.code)
+      @logger.info("rejected pricing query", code: result.code)
     else
-      Rails.logger.info("served calculation", **fields)
+      @logger.info("served calculation")
     end
+    result
   end
 
   # One line for the miss. The client already logged the HTTP status.
   def log_miss(result)
-    fields = { period: @period, hotel: @hotel, room: @room }
     if result.failure?
-      Rails.logger.warn("pricing miss failed", **fields, code: result.code)
+      @logger.warn("pricing miss failed", code: result.code)
     else
-      Rails.logger.info("stored calculation", **fields)
+      @logger.info("stored calculation")
     end
+    result
   end
 end

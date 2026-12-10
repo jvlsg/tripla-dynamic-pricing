@@ -153,24 +153,23 @@ class EngineClient
   end
 
   def request_rates(attributes, timeout_seconds, request_id)
-    Rails.logger.info(
+    logger = PricingLogger.for(request_id:)
+    logger.info(
       "EngineClient.request_rates",
-      attributes: attributes,
-      timeout_seconds: timeout_seconds,
-      request_id: request_id,
+      timeout_seconds:,
       rate_limiter: @rate_limiter.class.name
     )
     response = post(attributes, timeout_seconds)
-    log_response(response, request_id)
+    log_response(logger, response)
     EngineResponse.parse(response, request_id:)
   rescue *TIMEOUTS => error
-    log_transport("engine timeout", error, request_id)
+    logger.warn("engine timeout", error_class: error.class.name)
     EngineErrors::TIMEOUT.failure(request_id:)
   rescue *CONNECTION_ERRORS => error
-    log_transport("engine connection failed", error, request_id)
+    logger.warn("engine connection failed", error_class: error.class.name)
     EngineErrors::INTERNAL_ERROR.failure(request_id:)
   rescue JSON::ParserError => error
-    log_transport("engine response unreadable", error, request_id)
+    logger.warn("engine response unreadable", error_class: error.class.name)
     EngineErrors::INTERNAL_ERROR.failure(request_id:)
   end
 
@@ -203,19 +202,12 @@ class EngineClient
   end
 
   # One line per response. The status and reason phrase are the signal; the body is not.
-  def log_response(response, request_id)
+  def log_response(logger, response)
     fields = { http_status: response.code.to_i, reason: response.message.to_s }
-    fields[:request_id] = request_id if request_id
     if response.success?
-      Rails.logger.info("engine response", **fields)
+      logger.info("engine response", **fields)
     else
-      Rails.logger.warn("engine response", **fields)
+      logger.warn("engine response", **fields)
     end
-  end
-
-  def log_transport(message, error, request_id)
-    fields = { error_class: error.class.name }
-    fields[:request_id] = request_id if request_id
-    Rails.logger.warn(message, **fields)
   end
 end
