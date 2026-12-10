@@ -94,17 +94,21 @@ class PricingService
         @logger.info("short-circuited pricing miss", code: result.code)
         return result
       else
-        return log_miss(result)
+        @logger.warn("engine request failed", code: result.code)
+        return result
       end
     end
 
-    match = result.value.find { |rate| names?(rate, combination) }
+    match = result.value.find { |rate| same_combination?(rate, combination) }
     # If the Engine didn't return a rate for this Combination, return an error.
     stored = match ? store_rate(combination, match.rate) : engine_error
-    log_miss(stored)
+    @logger.warn("pricing miss failed", code: stored.code) if stored.failure?
+    @logger.info("stored calculation") if stored.success?
+
+    stored
   end
 
-  def names?(rate, combination)
+  def same_combination?(rate, combination)
     rate.period == combination.period && rate.hotel == combination.hotel && rate.room == combination.room
   end
 
@@ -128,16 +132,6 @@ class PricingService
       @logger.info("rejected pricing query", code: result.code)
     else
       @logger.info("served calculation")
-    end
-    result
-  end
-
-  # One line for the miss. The client already logged the HTTP status.
-  def log_miss(result)
-    if result.failure?
-      @logger.warn("pricing miss failed", code: result.code)
-    else
-      @logger.info("stored calculation")
     end
     result
   end
