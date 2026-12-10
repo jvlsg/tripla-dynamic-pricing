@@ -1,0 +1,18 @@
+#!/usr/bin/env ruby
+# Live tests against the running server, Postgres, and Redis.
+# Run inside interview-dev, with the standard compose stack already up:
+#
+#   docker compose exec -T interview-dev ./bin/live-test
+#   docker compose exec -T interview-dev ./bin/live-test test/live/some_test.rb
+
+ENV["LIVE_STACK"] = "1"
+ENV["RAILS_ENV"] = "development"
+ENV["RAILS_LOG_LEVEL"] ||= "error"
+
+root = File.expand_path("..", __dir__)
+Dir.chdir(root)
+
+target = "test/live/concurrent_requests_share_one_miss_lock_test.rb"
+target = ARGV.shift if ARGV.first && !ARGV.first.start_with?("-")
+
+exec(Gem.ruby, "-I#{File.join(root, "test")}", File.expand_path(target, root), *ARGV)
