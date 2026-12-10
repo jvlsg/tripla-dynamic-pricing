@@ -22,7 +22,7 @@ class CalculationMissLock
     return {0, redis.call("get", KEYS[1])}
   LUA
 
-  def self.key_for(combination)
+  def self.lock_key_for(combination)
     "pricing:miss-lock:#{combination.id}"
   end
 
@@ -33,7 +33,8 @@ class CalculationMissLock
   # The caller that sets the key runs the block and records its Result.
   # Anyone else waits on that attempt, or times out without sending.
   def try_acquire(combination, request_id:)
-    combination_key = self.class.key_for(combination)
+    combination_key = self.class.lock_key_for(combination)
+    # Deadline for the winner's engine request to complete
     deadline = Time.current + timeout_seconds
     attempt = 0
 
@@ -71,20 +72,11 @@ class CalculationMissLock
   # can rebuild it without reading the database.
   def hold(key, token, combination, request_id)
     result = yield
-    store_outcome(key, token, result, combination, request_id)
+    @redis.set(outcome_key(key, token), encode(result), ex: timeout_seconds)
+    log_event("stored pricing miss outcome", combination, request_id, token: token)
     result
   ensure
     release_lock(key, token, combination, request_id)
-  end
-
-  def store_outcome(key, token, result, combination, request_id)
-    @redis.set(outcome_key(key, token), encode(result), ex: timeout_seconds)
-    extra = if result.success?
-      { calculation_id: result.value.id }
-    else
-      { code: result.code }
-    end
-    log_event("stored pricing miss outcome", combination, request_id, token: token, **extra)
   end
 
   def release_lock(key, token, combination, request_id)
@@ -103,7 +95,7 @@ class CalculationMissLock
   def wait(combination, request_id, owner_token, deadline)
     log_event("waiting on pricing miss lock", combination, request_id, owner_token: owner_token)
     result = poll(
-      outcome_key(self.class.key_for(combination), owner_token),
+      owner_token,
       combination,
       request_id,
       deadline
@@ -113,9 +105,10 @@ class CalculationMissLock
   end
 
   # Poll the outcome key until it exists, or give up once the sync timeout has passed.
-  def poll(key, combination, request_id, deadline)
+  def poll(owner_token, combination, request_id, deadline)
+    outcome_key = outcome_key(self.class.lock_key_for(combination), owner_token)
     loop do
-      raw = @redis.get(key)
+      raw = @redis.get(outcome_key)
       return decode(raw, request_id) if raw
       return timeout_failure(combination, request_id) if Time.current >= deadline
 

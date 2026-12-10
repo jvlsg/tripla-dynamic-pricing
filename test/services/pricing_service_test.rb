@@ -85,7 +85,7 @@ class PricingServiceTest < ActiveSupport::TestCase
 
     assert_empty calls
     assert_equal now, combination.reload.last_queried_at
-    refute Rails.application.config.x.redis.exists?(CalculationMissLock.key_for(combination))
+    refute Rails.application.config.x.redis.exists?(CalculationMissLock.lock_key_for(combination))
     assert_no_engine_post
   end
 

@@ -92,7 +92,7 @@ class CalculationMissLockTest < ActiveSupport::TestCase
       end
       2.times { raise "combination did not reach the engine" if fetch_started.pop(timeout: 2).nil? }
 
-      keys = [SUMMER, WINTER].map { |triple| CalculationMissLock.key_for(Combination.find_by!(triple)) }
+      keys = [SUMMER, WINTER].map { |triple| CalculationMissLock.lock_key_for(Combination.find_by!(triple)) }
       refute_equal keys.first, keys.last
       assert keys.all? { |key| redis.exists?(key) }
 
@@ -148,7 +148,7 @@ class CalculationMissLockTest < ActiveSupport::TestCase
 
     assert result.success?
     assert_equal 15_000, result.value.rate
-    refute redis.exists?(CalculationMissLock.key_for(combination))
+    refute redis.exists?(CalculationMissLock.lock_key_for(combination))
   end
 
   # A request runs on its own thread and its own database connection.
@@ -232,7 +232,7 @@ class CalculationMissLockTest < ActiveSupport::TestCase
         raise "winner did not reach the engine"
       end
 
-      @lock_key = CalculationMissLock.key_for(Combination.find_by!(SUMMER))
+      @lock_key = CalculationMissLock.lock_key_for(Combination.find_by!(SUMMER))
     end
 
     # Starts the waiter thread and returns once it is blocked in the poll sleep.
