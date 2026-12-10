@@ -15,3 +15,7 @@ Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/ag
 ### Test logging
 
 Tests should never assert on logging. See `.cursor/rules/no-log-assertions.mdc`.
+
+### Local setup and tests
+
+`./up.sh` and `./down.sh` run the base compose stack. Observability is the `observability` compose profile. App tests and `bin/live-test` are in `docs/agents/local-setup.md`.
