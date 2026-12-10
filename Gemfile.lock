@@ -227,8 +227,8 @@ GEM
     rdoc (6.14.2)
       erb
       psych (>= 4.0.0)
-    redis (5.4.1)
-      redis-client (>= 0.22.0)
+    redis (6.1.1)
+      redis-client (= 0.31.0)
     redis-client (0.31.0)
       connection_pool
     reline (0.6.2)
@@ -282,7 +282,7 @@ DEPENDENCIES
   puma (>= 5.0)
   rails (~> 7.1.5, >= 7.1.5.2)
   rails_semantic_logger (~> 4.20)
-  redis (~> 5.4)
+  redis (>= 6.1.1)
   solid_queue (~> 1.1)
   sqlite3 (>= 1.4)
   stoplight (= 5.8.3)

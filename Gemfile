@@ -9,7 +9,7 @@ gem "rails", "~> 7.1.5", ">= 7.1.5.2"
 gem "pg", "~> 1.5"
 gem "sqlite3", ">= 1.4"
 
-gem "redis", "~> 5.4"
+gem "redis", ">= 6.1.1"
 
 # One Redis configuration for the Engine request budgets. The miss and cron
 # caps are two Pause actions, not two configurations.

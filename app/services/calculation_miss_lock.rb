@@ -9,18 +9,9 @@ class CalculationMissLock
   PAUSE_FOR = 0.02
   LEASE_THREAD = "miss-lock-refresh"
 
-  # Drop the lock only when its value is still the token that acquired it.
-  UNLOCK = <<~LUA.freeze
-    if redis.call("get", KEYS[1]) == ARGV[1] then
-      return redis.call("del", KEYS[1])
-    else
-      return 0
-    end
-  LUA
-
   # Set the key, or read whoever holds it. One script: another client cannot
   # unlock in the gap that two separate commands would leave.
-  ACQUIRE = <<~LUA.freeze
+  ACQUIRE_SCRIPT = <<~LUA.freeze
     if redis.call("set", KEYS[1], ARGV[1], "NX", "EX", ARGV[2]) then
       return {1, ARGV[1]}
     end
@@ -28,7 +19,7 @@ class CalculationMissLock
   LUA
 
   # Extend the lease only for the token that still owns the key.
-  REFRESH = <<~LUA.freeze
+  REFRESH_SCRIPT = <<~LUA.freeze
     if redis.call("get", KEYS[1]) == ARGV[1] then
       return redis.call("expire", KEYS[1], ARGV[2])
     else
@@ -55,6 +46,7 @@ class CalculationMissLock
       attempt += 1
       token = SecureRandom.uuid
       acquired, owner_token = acquire(combination_key, token)
+
       if acquired
         log_event("acquired pricing miss lock", combination, request_id, attempt: attempt, token: token)
         return hold(combination_key, token, combination, request_id) { yield }
@@ -74,8 +66,9 @@ class CalculationMissLock
 
   private
 
+  # Acquire the lock on Redis for the given key and token.
   def acquire(key, token)
-    status, owner = @redis.eval(ACQUIRE, keys: [key], argv: [token, timeout_seconds])
+    status, owner = @redis.eval(ACQUIRE_SCRIPT, keys: [key], argv: [token, timeout_seconds])
     [status.to_i == 1, owner]
   end
 
@@ -104,7 +97,7 @@ class CalculationMissLock
       loop do
         break if wakeup.pop(timeout: interval)
 
-        refreshed = @redis.eval(REFRESH, keys: [key], argv: [token, timeout_seconds])
+        refreshed = @redis.eval(REFRESH_SCRIPT, keys: [key], argv: [token, timeout_seconds])
         unless refreshed.to_i == 1
           Rails.logger.warn("pricing miss lock lost", **fields)
           break
@@ -139,7 +132,7 @@ class CalculationMissLock
   end
 
   def release_lock(key, token, combination, request_id)
-    deleted = @redis.eval(UNLOCK, keys: [key], argv: [token])
+    deleted = @redis.delex(key, ifeq: token)
     log_event(
       "released pricing miss lock",
       combination,
@@ -149,6 +142,8 @@ class CalculationMissLock
     )
   end
 
+  # Wait for the lock to be released by the winner. 
+  # Polls the outcome key until it exists, or gives up once the sync timeout has passed.
   def wait(combination, request_id, owner_token, deadline)
     log_event("waiting on pricing miss lock", combination, request_id, owner_token: owner_token)
     result = poll(
