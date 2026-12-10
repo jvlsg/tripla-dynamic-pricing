@@ -1,5 +1,5 @@
-# One circuit breaker for every workload that calls the Engine.
-# Stoplight stores it in Redis. A failed send counts. A successful send clears that count.
+# Circuit breaker for every workload that calls the Engine.
+# Uses Stoplight with Redis as the state store.
 # Cool-off is Stoplight's own transition, compared to the application clock.
 class EngineBreaker
   NAME = "engine"
@@ -38,8 +38,7 @@ class EngineBreaker
   end
 
   # Runs the send through the breaker. on_red is the refusal returned when the
-  # light is red, including when it turns red as this send starts. The breaker
-  # does not choose that refusal.
+  # light is red, including when it turns red as this send starts. 
   def run(on_red:)
     @stoplight.run do
       result = yield

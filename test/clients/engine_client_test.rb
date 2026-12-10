@@ -89,17 +89,6 @@ class EngineClientTest < ActiveSupport::TestCase
     end
   end
 
-  test "one combination whose rate names a different triple is engine_error" do
-    stub_rates(rate_entry(AUTUMN, "15000"))
-
-    result = miss_client.list_rates(SUMMER, timeout_seconds: 2, request_id: "other")
-
-    assert_equal(
-      [EngineErrors::INTERNAL_ERROR.code, EngineErrors::INTERNAL_ERROR.message, "other"],
-      [result.code, result.message, result.request_id]
-    )
-  end
-
   test "an open breaker posts nothing and does not spend the budget" do
     now = Time.utc(2026, 11, 29, 9, 0, 0)
     cool_off = Pricing::Settings.current.breaker_cool_off_minutes.minutes

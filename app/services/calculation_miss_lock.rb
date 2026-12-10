@@ -153,17 +153,7 @@ class CalculationMissLock
   end
 
   def log_event(message, combination, request_id, **extra)
-    Rails.logger.info(message, **combination_fields(combination, request_id), **extra)
-  end
-
-  def combination_fields(combination, request_id)
-    {
-      request_id: request_id,
-      combination_id: combination.id,
-      period: combination.period,
-      hotel: combination.hotel,
-      room: combination.room
-    }
+    PricingLogger.for(request_id:, combination:).info(message, **extra)
   end
 
   def timeout_seconds
