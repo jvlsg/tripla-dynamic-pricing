@@ -1,6 +1,6 @@
 # Short pricing windows for local scenarios.
 #
-#   docker compose -f docker-compose.yml -f docker-compose.local-fast.yml --profile observability up -d
+#   docker compose -f docker-compose.yml -f script/local_integration/docker-compose.local-fast.yml --profile observability up -d
 #
 # CRON_PAUSE_CAP + MISS_PAUSE_CAP must be <= 1000.
 
