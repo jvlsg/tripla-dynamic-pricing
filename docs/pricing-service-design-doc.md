@@ -424,7 +424,7 @@ Every refresh interval, default 4 minutes:
 
 A failed send is a timeout, a connection error, a non-success HTTP status, or a body that is not a list of valid rates. Five consecutive failed sends open the light. A successful send resets the count. A timeout and an `engine_error` count the same. Cool-off is 5 minutes. While the light is open, the client posts nothing and does not spend a Pause action, including when the light opens as the send starts. Stoplight's own cool-off transition applies. We do not keep a second counter.
 
-A request for one Combination whose rates name a different triple is `engine_error` for the whole call. A shorter list of valid rates is still a success, and the caller stores the entries it can match. One invalid entry fails the whole call. The client does not return the valid entries and drop the rest.
+A list of valid rates is a success, including when a rate names a different triple from the one requested and when the list is shorter than the request. The caller stores the entries it can match. One invalid entry fails the whole call. The client does not return the valid entries and drop the rest.
 
 ### 8.9 Engine request budgeting
 

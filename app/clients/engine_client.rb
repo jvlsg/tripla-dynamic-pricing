@@ -1,7 +1,74 @@
 # Client for the Engine service.
 class EngineClient
   # A Rate is a single rate for a single Combination.
-  Rate = Data.define(:period, :hotel, :room, :rate)
+  # parse returns that Rate, or nil when the entry is not one.
+  Rate = Data.define(:period, :hotel, :room, :rate) do
+    def self.parse(entry)
+      return unless entry.is_a?(Hash)
+
+      period, hotel, room, amount = entry.values_at("period", "hotel", "room", "rate")
+      parsed = integer_amount(amount)
+      return if blank_or_nil?(period) || blank_or_nil?(hotel) || blank_or_nil?(room) || parsed.nil?
+
+      new(period: period, hotel: hotel, room: room, rate: parsed)
+    end
+
+    def self.blank_or_nil?(value)
+      value.nil? || (value.is_a?(String) && value.strip.empty?)
+    end
+    private_class_method :blank_or_nil?
+
+    # A string of digits becomes that integer. A float, a blank, or trailing junk does not.
+    def self.integer_amount(value)
+      case value
+      when Integer
+        value unless value.negative?
+      when String
+        Integer(value, 10) if value.match?(/\A\d+\z/)
+      end
+    end
+    private_class_method :integer_amount
+  end
+
+  # Container for the Engine's response.
+  # Every entry has to be a rate. One bad entry fails the call.
+  class EngineResponse
+    def self.parse(response, request_id:)
+      new(response, request_id:).to_result
+    end
+
+    def initialize(response, request_id:)
+      @response = response
+      @request_id = request_id
+    end
+
+    def to_result
+      raw_rates = try_get_raw_rates
+      return engine_error unless raw_rates
+
+      rates = raw_rates.map { |entry| Rate.parse(entry) }
+      return engine_error if rates.any?(&:nil?)
+
+      Result.success(rates)
+    end
+
+    private
+
+    def try_get_raw_rates
+      return unless @response.success?
+
+      body = @response.parsed_response
+      return unless body.is_a?(Hash) && body["rates"].is_a?(Array)
+      return if body["rates"].empty?
+
+      body["rates"]
+    end
+
+    def engine_error
+      EngineErrors::INTERNAL_ERROR.failure(request_id: @request_id)
+    end
+  end
+  private_constant :EngineResponse
 
   # Timeouts are a late or absent response. Everything else that never yields
   # an HTTP status is a connection failure.
@@ -95,7 +162,7 @@ class EngineClient
     )
     response = post(attributes, timeout_seconds)
     log_response(response, request_id)
-    rates_result(response, request_id, attributes)
+    EngineResponse.parse(response, request_id:)
   rescue *TIMEOUTS => error
     log_transport("engine timeout", error, request_id)
     EngineErrors::TIMEOUT.failure(request_id:)
@@ -133,64 +200,6 @@ class EngineClient
     raise ArgumentError, "timeout_seconds must be positive" unless value.positive?
 
     value
-  end
-
-  # Every entry has to be a rate. One bad entry fails the call. A request for
-  # one Combination whose rates name some other triple fails the same way.
-  # A shorter list of valid rates is still a success.
-  # TODO - refactor this code. It's a mess.
-  def rates_result(response, request_id, attributes)
-    return EngineErrors::INTERNAL_ERROR.failure(request_id:) unless response.success?
-
-    body = response.parsed_response
-    return EngineErrors::INTERNAL_ERROR.failure(request_id:) unless body.is_a?(Hash) && body["rates"].is_a?(Array)
-    return EngineErrors::INTERNAL_ERROR.failure(request_id:) if body["rates"].empty?
-
-    rates = []
-    # Build a list of Rate objects from the Engine's response.
-    body["rates"].each do |entry|
-      rate = rate_from(entry)
-      # TODO - maybe log and skip this rate instead of failing the whole call?
-      return EngineErrors::INTERNAL_ERROR.failure(request_id:) if rate.nil?
-
-      rates << rate
-    end
-
-    if attributes.one? && rates.none? { |rate| names?(rate, attributes.first) }
-      return EngineErrors::INTERNAL_ERROR.failure(request_id:)
-    end
-
-    Result.success(rates)
-  end
-
-  def rate_from(entry)
-    return unless entry.is_a?(Hash)
-
-    period, hotel, room, amount = entry.values_at("period", "hotel", "room", "rate")
-    return if blank?(period) || blank?(hotel) || blank?(room)
-
-    parsed = integer_amount(amount)
-    return if parsed.nil?
-
-    Rate.new(period: period, hotel: hotel, room: room, rate: parsed)
-  end
-
-  def blank?(value)
-    value.nil? || (value.is_a?(String) && value.strip.empty?)
-  end
-
-  # A string of digits becomes that integer. A float, a blank, or trailing junk does not.
-  def integer_amount(value)
-    case value
-    when Integer
-      value unless value.negative?
-    when String
-      Integer(value, 10) if value.match?(/\A\d+\z/)
-    end
-  end
-
-  def names?(rate, triple)
-    rate.period == triple[:period] && rate.hotel == triple[:hotel] && rate.room == triple[:room]
   end
 
   # One line per response. The status and reason phrase are the signal; the body is not.
