@@ -2,7 +2,7 @@
 
 Engineering design for the pricing service.
 
-This document is the spec. Where [code-layout.md](code-layout.md) or [library-findings.md](library-findings.md) disagree with it, this document wins.
+This document is the spec. Where other docs disagree, this document wins.
 
 ## 2. Related Documents
 
